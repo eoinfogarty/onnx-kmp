@@ -1,0 +1,13 @@
+.gradle/
+build/
+**/build/
+kotlin-js-store/
+.idea/
+*.iml
+.kotlin/
+node_modules/
+local.properties
+.DS_Store
+xcuserdata/
+*.jks
+*.keystore

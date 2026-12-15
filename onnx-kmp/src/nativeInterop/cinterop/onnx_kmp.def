@@ -1,0 +1,4 @@
+headers = onnx_kmp.h
+headerFilter = onnx_kmp.h
+package = ie.redstar.onnx.ios.cinterop
+linkerOpts = -framework Foundation -framework Network -weak_framework CoreML -lc++

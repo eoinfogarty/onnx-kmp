@@ -1,0 +1,24 @@
+name: Setup toolchain
+description: Set up Java, Gradle, and platform SDK caches for onnx-kmp jobs.
+
+inputs:
+  target:
+    description: jvm, android, ios, web, or publish
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+      with:
+        distribution: temurin
+        java-version: 21
+    - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
+
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      if: inputs.target == 'ios' || inputs.target == 'publish'
+      with:
+        path: |
+          ~/.gradle/caches/onnx-kmp
+          ~/.konan/dependencies
+        key: onnx-ios-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/libs.versions.toml') }}
