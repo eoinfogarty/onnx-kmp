@@ -8,6 +8,12 @@ pluginManagement {
 
 dependencyResolutionManagement {
     repositories {
+        if (providers.gradleProperty("onnx.testPublished").isPresent) {
+            exclusiveContent {
+                forRepository { maven { url = uri("build/smoke-maven-repo") } }
+                filter { includeGroup("io.github.eoinfogarty") }
+            }
+        }
         exclusiveContent {
             forRepository {
                 ivy {
@@ -26,4 +32,11 @@ dependencyResolutionManagement {
 
 rootProject.name = "onnx-kmp"
 
-include(":onnx-kmp")
+// The published KLIB and source project use the same Yarn workspace name.
+// In consumer builds only the packaged library should be available.
+if (!providers.gradleProperty("onnx.testPublished").isPresent &&
+    !providers.gradleProperty("onnx.publishedVersion").isPresent
+) {
+    include(":onnx-kmp", ":example:cli")
+}
+include(":example:composeApp", ":example:androidApp")

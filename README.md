@@ -1,21 +1,34 @@
 # onnx-kmp
 
-Minimal, strictly tensor-only Kotlin Multiplatform wrapper around official Microsoft ONNX Runtime **`1.30.0`** (`ie.redstar.onnx`).
+Run ONNX models from Kotlin Multiplatform with Microsoft ONNX Runtime 1.30.0.
+Inference accepts and returns dense, row-major `float32` tensors. You can inspect other element types in model metadata.
 
-## Coordinates
+Add the dependency to `commonMain`.
 
 ```kotlin
 implementation("io.github.eoinfogarty:onnx-kmp:0.1.0")
 ```
 
-## Platform Support (ONNX Runtime 1.30.0)
-
-| Target | Backend | Supported `OnnxModelSource` |
+| Target | Runtime | Model sources |
 | --- | --- | --- |
-| **Android** (`minSdk = 26`) | `com.microsoft.onnxruntime:onnxruntime-android:1.30.0` (publishes consumer keep rules) | `Bytes`, `FilePath` |
-| **Desktop JVM** (Java 17+) | `com.microsoft.onnxruntime:onnxruntime:1.30.0` (macOS/Linux/Windows JNI) | `Bytes`, `FilePath` |
-| **iOS** (`iosArm64`, `iosSimulatorArm64`, iOS 15.1+) | Official `onnxruntime-c` 1.30.0 static xcframework + pure C11 bridge (`libonnx_kmp.a`) | `Bytes`, `FilePath` |
-| **Web** (`wasmJs` browser) | `onnxruntime-web@1.30.0` in a dedicated Web Worker with transferable `Float32Array` buffers | `Bytes`, `WebUrl` |
+| Android API 26+ | `onnxruntime-android` with consumer keep rules | `Bytes`, `FilePath` |
+| JVM 17+ on macOS, Linux and Windows | `onnxruntime` via JNI | `Bytes`, `FilePath` |
+| iOS 15.1+ on arm64 devices and simulators | Static ONNX Runtime with a C bridge | `Bytes`, `FilePath` |
+| Browser (`wasmJs`) | `onnxruntime-web` in a dedicated Web Worker | `Bytes`, `WebUrl` |
+
+## [Try the digit playground](https://eoinfogarty.github.io/onnx-kmp/)
+
+Draw a digit or try a sample. The [Compose Multiplatform app](example/composeApp) shows the 28 × 28 input,
+the model’s predictions and inference time. Drawings stay on your device.
+The [MNIST model and notice](example/composeApp/src/commonMain/composeResources/files) ship only with the example.
+
+For a minimal Kotlin example, run the [CLI](example/cli/src/main/kotlin/ie/redstar/onnx/cli/Main.kt).
+
+```sh
+./gradlew :example:cli:run --args="2 3 4"
+```
+
+See the [development guide](docs/development.md) to run the playground locally or test a packaged build.
 
 ## Usage
 
@@ -23,13 +36,9 @@ implementation("io.github.eoinfogarty:onnx-kmp:0.1.0")
 import ie.redstar.onnx.FloatTensor
 import ie.redstar.onnx.OnnxModelSource
 import ie.redstar.onnx.OnnxRuntime
-import ie.redstar.onnx.OnnxSessionOptions
 
 suspend fun runInference(modelBytes: ByteArray): FloatTensor {
-    val session = OnnxRuntime.openSession(
-        source = OnnxModelSource.Bytes(modelBytes),
-        options = OnnxSessionOptions(intraOpNumThreads = 1),
-    )
+    val session = OnnxRuntime.openSession(OnnxModelSource.Bytes(modelBytes))
     try {
         val input = FloatTensor(
             values = floatArrayOf(2f, 3f, 4f),
@@ -42,29 +51,13 @@ suspend fun runInference(modelBytes: ByteArray): FloatTensor {
 }
 ```
 
-For multi-input or multi-output models, call `session.run(inputs, outputNames)`. Each `OnnxSession` serializes inference and `close()` internally via a coroutine `Mutex`.
+Reuse a session for repeated inference. Calls to `run` and `close` on the same session are serialized.
+For named inputs or a subset of outputs, use `session.run(inputs, outputNames)`.
+A dimension of `-1` in `session.inputs` or `session.outputs` is dynamic. Supply concrete dimensions in each `FloatTensor`.
 
-### Browser (`wasmJs`) Notes
-
-- Callers on `wasmJs` run inference inside the library's bundled module Web Worker (`onnx-kmp-onnx-kmp/ie/redstar/onnx/worker.mjs`).
-- If your application serves `onnxruntime-web` `.wasm` files from a custom asset directory (for example `assets/ort/`), pass `OnnxSessionOptions(webOrtAssetBaseUrl = "assets/ort/")`.
-
-## Local Verification
-
-```bash
-./gradlew :onnx-kmp:detekt :onnx-kmp:jvmTest :onnx-kmp:testAndroidHostTest :onnx-kmp:verifyAndroidPackaging
-./gradlew :onnx-kmp:compileKotlinIosArm64 :onnx-kmp:iosSimulatorArm64Test :onnx-kmp:verifyIosPackaging
-./gradlew :onnx-kmp:wasmJsBrowserTest :onnx-kmp:verifyWasmPackaging
-```
-
-Validate a standalone consumer against a staged local repository:
-
-```bash
-./gradlew :onnx-kmp:publishAllPublicationsToSmokeRepoRepository
-./gradlew -p example/consumer -Ponnx.smokeRepo="$PWD/build/smoke-maven-repo" \
-  :jvmTest :compileAndroidMain :linkReleaseFrameworkIosArm64 :linkDebugFrameworkIosSimulatorArm64 \
-  :wasmJsBrowserTest :wasmJsBrowserDistribution
-```
+On the web, set `OnnxSessionOptions(webOrtAssetBaseUrl = "assets/ort/")` if you serve the runtime assets yourself.
+The worker uses one thread unless the page is cross-origin isolated and you request more with `intraOpNumThreads`.
+`interOpNumThreads` applies only on Android, JVM and iOS.
 
 ## License & Third-Party Notices
 
