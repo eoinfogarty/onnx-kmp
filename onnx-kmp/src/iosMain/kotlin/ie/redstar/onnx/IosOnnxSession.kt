@@ -14,119 +14,59 @@ import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.CPointerVar
-import kotlinx.cinterop.Pinned
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.allocArray
 import kotlinx.cinterop.cstr
 import kotlinx.cinterop.get
 import kotlinx.cinterop.memScoped
-import kotlinx.cinterop.pin
 import kotlinx.cinterop.pointed
+import kotlinx.cinterop.refTo
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.set
 import kotlinx.cinterop.toKString
 import kotlinx.cinterop.usePinned
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import platform.posix.memcpy
 
 internal class IosOnnxSession(
-    handle: COpaquePointer,
+    private val handle: COpaquePointer,
     private val maxOutputElements: Int,
-) : OnnxSession {
-    private val mutex = Mutex()
-    private var sessionHandle: COpaquePointer? = handle
-
+) : SerializedOnnxSession(Dispatchers.IO) {
     override val inputs: List<OnnxTensorInfo> = loadMetadata(handle, isInput = true)
 
     override val outputs: List<OnnxTensorInfo> = loadMetadata(handle, isInput = false)
 
-    override suspend fun run(
+    override suspend fun release() = onnx_kmp_close(handle.reinterpret())
+
+    override suspend fun executeRun(
         inputs: Map<String, FloatTensor>,
         outputNames: List<String>,
-    ): Map<String, FloatTensor> {
-        if (outputNames.isEmpty()) {
-            throw OnnxInferenceException("At least one output tensor name is required")
+    ): Map<String, FloatTensor> = memScoped {
+        // refTo pins each non-empty array for this scope, including on failure.
+        val cInputs = if (inputs.isEmpty()) null else allocArray<OnnxKmpInputTensor>(inputs.size)
+        inputs.entries.forEachIndexed { index, (name, tensor) ->
+            val spec = cInputs!![index]
+            spec.name = name.cstr.ptr
+            spec.data_count = tensor.values.size.toULong()
+            spec.data = if (tensor.values.isEmpty()) null else tensor.values.refTo(0).getPointer(this)
+            spec.rank = tensor.shape.size.toULong()
+            spec.shape = if (tensor.shape.isEmpty()) null else tensor.shape.refTo(0).getPointer(this)
         }
-        return withContext(Dispatchers.IO) {
-            mutex.withLock {
-                val active = sessionHandle ?: throw OnnxSessionClosedException()
-                executeRun(active, inputs, outputNames)
-            }
+        val cOutputNames = allocArray<CPointerVar<ByteVar>>(outputNames.size)
+        for (index in outputNames.indices) {
+            cOutputNames[index] = outputNames[index].cstr.ptr
         }
-    }
-
-    override suspend fun close() {
-        withContext(NonCancellable + Dispatchers.IO) {
-            mutex.withLock {
-                sessionHandle?.let { onnx_kmp_close(it.reinterpret()) }
-                sessionHandle = null
-            }
-        }
-    }
-
-    private fun executeRun(
-        active: COpaquePointer,
-        inputs: Map<String, FloatTensor>,
-        outputNames: List<String>,
-    ): Map<String, FloatTensor> {
-        val entries = inputs.entries.toList()
-        val pinnedData = ArrayList<Pinned<FloatArray>>(entries.size)
-        val pinnedShapes = ArrayList<Pinned<LongArray>>(entries.size)
-        return try {
-            memScoped {
-                val cInputs: CPointer<OnnxKmpInputTensor>? = if (entries.isEmpty()) {
-                    null
-                } else {
-                    allocArray<OnnxKmpInputTensor>(entries.size).also { array ->
-                        for (i in entries.indices) {
-                            val (name, tensor) = entries[i]
-                            array[i].name = name.cstr.ptr
-                            array[i].data_count = tensor.values.size.toULong()
-                            array[i].data = if (tensor.values.isNotEmpty()) {
-                                val p = tensor.values.pin()
-                                pinnedData.add(p)
-                                p.addressOf(0)
-                            } else {
-                                null
-                            }
-                            array[i].rank = tensor.shape.size.toULong()
-                            array[i].shape = if (tensor.shape.isNotEmpty()) {
-                                val p = tensor.shape.pin()
-                                pinnedShapes.add(p)
-                                p.addressOf(0)
-                            } else {
-                                null
-                            }
-                        }
-                    }
-                }
-                val cOutputNames = allocArray<CPointerVar<ByteVar>>(outputNames.size)
-                for (index in outputNames.indices) {
-                    cOutputNames[index] = outputNames[index].cstr.ptr
-                }
-                val result = onnx_kmp_run(
-                    active.reinterpret(),
-                    cInputs,
-                    entries.size.toULong(),
-                    cOutputNames,
-                    outputNames.size.toULong(),
-                    maxOutputElements.toULong(),
-                ) ?: throw OnnxInferenceException("Cannot allocate ONNX inference result")
-                try {
-                    decodeRunResult(result)
-                } finally {
-                    onnx_kmp_run_result_free(result)
-                }
-            }
-        } finally {
-            pinnedData.forEach { it.unpin() }
-            pinnedShapes.forEach { it.unpin() }
-        }
+        val result = onnx_kmp_run(
+            handle.reinterpret(),
+            cInputs,
+            inputs.size.toULong(),
+            cOutputNames,
+            outputNames.size.toULong(),
+            maxOutputElements.toULong(),
+        ) ?: throw OnnxInferenceException("Cannot allocate ONNX inference result")
+        defer { onnx_kmp_run_result_free(result) }
+        decodeRunResult(result)
     }
 
     private fun decodeRunResult(result: CPointer<OnnxKmpRunResult>): Map<String, FloatTensor> {
@@ -142,18 +82,10 @@ internal class IosOnnxSession(
             val name = requireInferenceNotNull(cTensor.name?.toKString()) {
                 "Output tensor $i has no name"
             }
-            val elemCountLong = cTensor.data_count.toLong()
-            requireInference(elemCountLong <= maxOutputElements.toLong()) {
-                "Output tensor '$name' exceeds maxOutputElements ($maxOutputElements)"
-            }
-            val elemCount = elemCountLong.toInt()
-            val rank = cTensor.rank.toInt()
-            val shape = LongArray(rank) { dimIdx ->
-                val d = cTensor.shape!![dimIdx]
-                requireInference(d >= 0L) {
-                    "Concrete output tensor '$name' has negative dimension $d"
-                }
-                d
+            val shape = LongArray(cTensor.rank.toInt()) { cTensor.shape!![it] }
+            val elemCount = validatedConcreteElementCount(name, shape, maxOutputElements)
+            requireInference(cTensor.data_count == elemCount.toULong()) {
+                "Output tensor '$name' size does not match its shape"
             }
             val values = FloatArray(elemCount)
             if (elemCount > 0) {

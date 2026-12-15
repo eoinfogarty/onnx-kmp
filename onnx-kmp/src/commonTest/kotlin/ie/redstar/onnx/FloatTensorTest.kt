@@ -43,6 +43,19 @@ class FloatTensorTest {
     }
 
     @Test
+    fun checksAllDimensionsBeforeApplyingOutputLimit() {
+        assertEquals(1, validatedConcreteElementCount("x", longArrayOf(), 1))
+        assertEquals(6, validatedConcreteElementCount("x", longArrayOf(2, 3), 6))
+        assertEquals(0, validatedConcreteElementCount("x", longArrayOf(Long.MAX_VALUE, 0), 1))
+        assertFailsWith<OnnxInferenceException> {
+            validatedConcreteElementCount("x", longArrayOf(0, -1), 1)
+        }
+        assertFailsWith<OnnxInferenceException> {
+            validatedConcreteElementCount("x", longArrayOf(2, Long.MAX_VALUE), Int.MAX_VALUE)
+        }
+    }
+
+    @Test
     fun implementsStructuralEquality() {
         val a = FloatTensor(floatArrayOf(1f, 2f), longArrayOf(1L, 2L))
         val b = FloatTensor(floatArrayOf(1f, 2f), longArrayOf(1L, 2L))

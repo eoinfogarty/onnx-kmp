@@ -23,8 +23,8 @@ actual object OnnxRuntime {
             throw OnnxUnavailableException("OnnxModelSource.FilePath is not supported on Web")
         }
         val handle = BrowserOnnxWorkerHandle()
-        val session = WasmOnnxSession(handle, options.maxOutputElements)
-        return initializeSession(handle, session, source, options)
+        val session = WasmOnnxSession(handle, options)
+        return initializeSession(handle, session, source)
     }
 
     @Suppress("TooGenericExceptionCaught")
@@ -32,9 +32,8 @@ actual object OnnxRuntime {
         handle: BrowserOnnxWorkerHandle,
         session: WasmOnnxSession,
         source: OnnxModelSource,
-        options: OnnxSessionOptions,
     ): OnnxSession = try {
-        session.initialize(source, options)
+        session.initialize(source)
         session
     } catch (error: CancellationException) {
         handle.terminate()

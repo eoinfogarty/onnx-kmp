@@ -259,6 +259,13 @@ void onnx_kmp_tensor_info_list_free(OnnxKmpTensorInfoList *list) {
     free(list);
 }
 
+// Keep ORT outputs alive until Kotlin has copied them. The public result is
+// the first member so the C interop layout stays independent of ORT types.
+typedef struct {
+    OnnxKmpRunResult result;
+    OrtValue **values;
+} OwnedRunResult;
+
 OnnxKmpRunResult *onnx_kmp_run(
     OnnxKmpSession *session,
     const OnnxKmpInputTensor *inputs,
@@ -267,8 +274,9 @@ OnnxKmpRunResult *onnx_kmp_run(
     size_t output_count,
     size_t max_output_elements
 ) {
-    OnnxKmpRunResult *result = (OnnxKmpRunResult *)calloc(1, sizeof(*result));
-    if (!result) return NULL;
+    OwnedRunResult *owned = calloc(1, sizeof(*owned));
+    if (!owned) return NULL;
+    OnnxKmpRunResult *result = &owned->result;
     if (!session || !session->session) {
         result->error = dup_cstr("ONNX session is closed");
         return result;
@@ -294,7 +302,6 @@ OnnxKmpRunResult *onnx_kmp_run(
     OrtMemoryInfo *memory_info = NULL;
     const char **in_names = NULL;
     OrtValue **in_values = NULL;
-    OrtValue **out_values = NULL;
     OrtTensorTypeAndShapeInfo *out_info = NULL;
 
 #define CHECK_RUN(call) do { \
@@ -302,9 +309,9 @@ OnnxKmpRunResult *onnx_kmp_run(
     if (result->error) goto run_cleanup; \
 } while (0)
 
-    out_values = (OrtValue **)calloc(output_count, sizeof(OrtValue *));
+    owned->values = calloc(output_count, sizeof(OrtValue *));
     result->tensors = (OnnxKmpOutputTensor *)calloc(output_count, sizeof(OnnxKmpOutputTensor));
-    if (!out_values || !result->tensors) {
+    if (!owned->values || !result->tensors) {
         result->error = dup_cstr("Cannot allocate ONNX output buffers");
         goto run_cleanup;
     }
@@ -351,14 +358,13 @@ OnnxKmpRunResult *onnx_kmp_run(
         input_count,
         output_names,
         output_count,
-        out_values
+        owned->values
     ));
 
     for (size_t i = 0; i < output_count; i++) {
         enum ONNXTensorElementDataType elem_type = ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED;
         size_t rank = 0;
         size_t elem_count = 0;
-        float *src_data = NULL;
         OnnxKmpOutputTensor *dst = &result->tensors[i];
 
         dst->name = dup_cstr(output_names[i]);
@@ -366,7 +372,7 @@ OnnxKmpRunResult *onnx_kmp_run(
             result->error = dup_cstr("Cannot allocate output tensor name");
             goto run_cleanup;
         }
-        CHECK_RUN(api->GetTensorTypeAndShape(out_values[i], &out_info));
+        CHECK_RUN(api->GetTensorTypeAndShape(owned->values[i], &out_info));
         CHECK_RUN(api->GetTensorElementType(out_info, &elem_type));
         if (elem_type != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
             result->error = dup_cstr("Expected float32 model output tensor");
@@ -389,13 +395,7 @@ OnnxKmpRunResult *onnx_kmp_run(
             CHECK_RUN(api->GetDimensions(out_info, dst->shape, rank));
         }
         if (elem_count > 0) {
-            dst->data = (float *)calloc(elem_count, sizeof(float));
-            if (!dst->data) {
-                result->error = dup_cstr("Cannot allocate output tensor data");
-                goto run_cleanup;
-            }
-            CHECK_RUN(api->GetTensorMutableData(out_values[i], (void **)&src_data));
-            memcpy(dst->data, src_data, elem_count * sizeof(float));
+            CHECK_RUN(api->GetTensorMutableData(owned->values[i], (void **)&dst->data));
         }
         api->ReleaseTensorTypeAndShapeInfo(out_info);
         out_info = NULL;
@@ -403,12 +403,6 @@ OnnxKmpRunResult *onnx_kmp_run(
 
 run_cleanup:
     if (out_info) api->ReleaseTensorTypeAndShapeInfo(out_info);
-    if (out_values) {
-        for (size_t i = 0; i < output_count; i++) {
-            if (out_values[i]) api->ReleaseValue(out_values[i]);
-        }
-        free(out_values);
-    }
     if (in_values) {
         for (size_t i = 0; i < input_count; i++) {
             if (in_values[i]) api->ReleaseValue(in_values[i]);
@@ -423,16 +417,18 @@ run_cleanup:
 
 void onnx_kmp_run_result_free(OnnxKmpRunResult *result) {
     if (!result) return;
+    OwnedRunResult *owned = (OwnedRunResult *)result;
     if (result->tensors) {
         for (size_t i = 0; i < result->count; i++) {
             free(result->tensors[i].name);
-            free(result->tensors[i].data);
+            if (owned->values[i]) g_ort_api->ReleaseValue(owned->values[i]);
             free(result->tensors[i].shape);
         }
         free(result->tensors);
     }
+    free(owned->values);
     free(result->error);
-    free(result);
+    free(owned);
 }
 
 void onnx_kmp_close(OnnxKmpSession *session) {

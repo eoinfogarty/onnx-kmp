@@ -41,7 +41,7 @@ internal object WasmTypedArrayCopy {
 
     fun toKotlinFloatArray(source: JsAny, expectedLength: Int): FloatArray {
         val actualLength = jsArrayLikeLength(source)
-        require(actualLength == expectedLength) {
+        requireInference(actualLength == expectedLength) {
             "Float32Array length $actualLength does not match expected $expectedLength"
         }
         val result = FloatArray(actualLength)

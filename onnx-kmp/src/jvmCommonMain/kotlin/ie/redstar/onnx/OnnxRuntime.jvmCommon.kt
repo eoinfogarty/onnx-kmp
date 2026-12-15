@@ -8,26 +8,22 @@ import ai.onnxruntime.OrtException
 import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.nio.FloatBuffer
 
-internal object JvmOnnxRuntime {
-    val isAvailable: Boolean by lazy { probeAvailability() }
+actual object OnnxRuntime {
+    actual val runtimeVersion: String = ONNX_RUNTIME_VERSION
+    actual val isAvailable: Boolean by lazy { probeAvailability() }
 
     private fun probeAvailability(): Boolean = try {
-        OrtEnvironment.getEnvironment()
+        acquireEnvironment()
         true
-    } catch (_: LinkageError) {
-        false
-    } catch (_: OrtException) {
+    } catch (_: OnnxUnavailableException) {
         false
     }
 
-    suspend fun openSession(
+    actual suspend fun openSession(
         source: OnnxModelSource,
         options: OnnxSessionOptions,
     ): OnnxSession {
@@ -88,56 +84,23 @@ internal class JvmOnnxSession(
     private val environment: OrtEnvironment,
     private val session: OrtSession,
     private val maxOutputElements: Int,
-) : OnnxSession {
-    private val mutex = Mutex()
-    private var closed = false
-
+) : SerializedOnnxSession(Dispatchers.IO) {
     override val inputs: List<OnnxTensorInfo> =
         extractMetadata(session.inputNames, session.inputInfo)
 
     override val outputs: List<OnnxTensorInfo> =
         extractMetadata(session.outputNames, session.outputInfo)
 
-    override suspend fun run(
-        inputs: Map<String, FloatTensor>,
-        outputNames: List<String>,
-    ): Map<String, FloatTensor> {
-        if (outputNames.isEmpty()) {
-            throw OnnxInferenceException("At least one output tensor name is required")
-        }
-        return withContext(Dispatchers.IO) {
-            mutex.withLock {
-                if (closed) {
-                    throw OnnxSessionClosedException()
-                }
-                executeRun(inputs, outputNames)
-            }
-        }
-    }
+    override suspend fun release() = session.close()
 
-    override suspend fun close() {
-        withContext(NonCancellable + Dispatchers.IO) {
-            mutex.withLock {
-                if (!closed) {
-                    closed = true
-                    session.close()
-                }
-            }
-        }
-    }
-
-    private fun executeRun(
+    override suspend fun executeRun(
         inputs: Map<String, FloatTensor>,
         outputNames: List<String>,
     ): Map<String, FloatTensor> {
         val ortInputs = LinkedHashMap<String, OnnxTensor>(inputs.size)
         return try {
             for ((name, tensor) in inputs) {
-                val buffer = if (tensor.values.isEmpty()) {
-                    FloatBuffer.allocate(0)
-                } else {
-                    FloatBuffer.wrap(tensor.values)
-                }
+                val buffer = FloatBuffer.wrap(tensor.values)
                 ortInputs[name] = OnnxTensor.createTensor(environment, buffer, tensor.shape)
             }
             val requestedSet = outputNames.toSet()
@@ -173,48 +136,46 @@ internal class JvmOnnxSession(
             }
             val shape = info.shape
             val elementCount = validatedConcreteElementCount(name, shape, maxOutputElements)
-            val values = FloatArray(elementCount)
-            if (elementCount > 0) {
-                val buffer = tensor.floatBuffer
-                requireInference(buffer.remaining() == elementCount) {
-                    "Output tensor '$name' buffer size ${buffer.remaining()} != expected $elementCount"
-                }
-                buffer.get(values)
+            // ORT returns a detached heap copy for float32. Reuse it when it spans the entire array.
+            val buffer = tensor.floatBuffer
+            requireInference(buffer.remaining() == elementCount) {
+                "Output tensor '$name' buffer size ${buffer.remaining()} != expected $elementCount"
+            }
+            val values = if (buffer.hasArray() && buffer.array().size == elementCount) {
+                buffer.array()
+            } else {
+                FloatArray(elementCount).also { buffer.get(it) }
             }
             outputMap[name] = FloatTensor(values, shape)
         }
         return outputMap
     }
 
-    private companion object {
-        fun extractMetadata(
-            names: Iterable<String>,
-            infoMap: Map<String, NodeInfo>,
-        ): List<OnnxTensorInfo> = names.map { name ->
-            val nodeInfo = infoMap[name]?.info as? TensorInfo
-            if (nodeInfo == null) {
-                OnnxTensorInfo(name, OnnxElementType.UNKNOWN, LongArray(0))
-            } else {
-                val normalizedShape = LongArray(nodeInfo.shape.size) { index ->
-                    val dim = nodeInfo.shape[index]
-                    if (dim < 0L) -1L else dim
-                }
-                OnnxTensorInfo(name, mapElementType(nodeInfo.type), normalizedShape)
-            }
+    private fun extractMetadata(
+        names: Iterable<String>,
+        infoMap: Map<String, NodeInfo>,
+    ): List<OnnxTensorInfo> = names.map { name ->
+        val nodeInfo = infoMap[name]?.info as? TensorInfo
+        if (nodeInfo == null) {
+            OnnxTensorInfo(name, OnnxElementType.UNKNOWN, LongArray(0))
+        } else {
+            val shape = nodeInfo.shape
+            val normalizedShape = LongArray(shape.size) { shape[it].coerceAtLeast(-1L) }
+            OnnxTensorInfo(name, mapElementType(nodeInfo.type), normalizedShape)
         }
+    }
 
-        fun mapElementType(type: OnnxJavaType): OnnxElementType = when (type) {
-            OnnxJavaType.FLOAT -> OnnxElementType.FLOAT32
-            OnnxJavaType.FLOAT16 -> OnnxElementType.FLOAT16
-            OnnxJavaType.DOUBLE -> OnnxElementType.FLOAT64
-            OnnxJavaType.INT8 -> OnnxElementType.INT8
-            OnnxJavaType.UINT8 -> OnnxElementType.UINT8
-            OnnxJavaType.INT16 -> OnnxElementType.INT16
-            OnnxJavaType.INT32 -> OnnxElementType.INT32
-            OnnxJavaType.INT64 -> OnnxElementType.INT64
-            OnnxJavaType.BOOL -> OnnxElementType.BOOL
-            OnnxJavaType.STRING -> OnnxElementType.STRING
-            else -> OnnxElementType.UNKNOWN
-        }
+    private fun mapElementType(type: OnnxJavaType): OnnxElementType = when (type) {
+        OnnxJavaType.FLOAT -> OnnxElementType.FLOAT32
+        OnnxJavaType.FLOAT16 -> OnnxElementType.FLOAT16
+        OnnxJavaType.DOUBLE -> OnnxElementType.FLOAT64
+        OnnxJavaType.INT8 -> OnnxElementType.INT8
+        OnnxJavaType.UINT8 -> OnnxElementType.UINT8
+        OnnxJavaType.INT16 -> OnnxElementType.INT16
+        OnnxJavaType.INT32 -> OnnxElementType.INT32
+        OnnxJavaType.INT64 -> OnnxElementType.INT64
+        OnnxJavaType.BOOL -> OnnxElementType.BOOL
+        OnnxJavaType.STRING -> OnnxElementType.STRING
+        else -> OnnxElementType.UNKNOWN
     }
 }

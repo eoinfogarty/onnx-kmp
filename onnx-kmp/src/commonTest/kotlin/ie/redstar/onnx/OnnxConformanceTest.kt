@@ -79,7 +79,10 @@ class OnnxConformanceTest {
 
             val subset = session.run(mapOf("images" to input), outputNames = listOf("output1"))
             assertEquals(setOf("output1"), subset.keys)
-            assertFloatArrayClose(floatArrayOf(3f, 7f), subset.getValue("output1").values)
+            val projected = subset.getValue("output1")
+            assertFloatArrayClose(floatArrayOf(3f, 7f), projected.values)
+            projected.values[0] = 0f
+            assertFloatArrayClose(floatArrayOf(3f, 7f), allOutputs.getValue("output1").values)
         } finally {
             session.close()
         }

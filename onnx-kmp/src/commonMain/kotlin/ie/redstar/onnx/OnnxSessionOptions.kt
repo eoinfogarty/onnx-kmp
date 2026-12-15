@@ -3,9 +3,9 @@ package ie.redstar.onnx
 /**
  * Configuration for opening an [OnnxSession].
  *
- * @property intraOpNumThreads Number of threads used within an operator node (`null` keeps runtime default).
- * @property interOpNumThreads Number of threads used across independent operators (`null` keeps runtime default).
- * @property maxOutputElements Defensive upper bound on elements per output tensor to guard against oversized outputs.
+ * @property intraOpNumThreads Threads within an operator. Web defaults to one and requires isolation for more.
+ * @property interOpNumThreads Threads across independent operators on Android, JVM and iOS.
+ * @property maxOutputElements Maximum elements per output copied from the runtime.
  * @property webOrtAssetBaseUrl Optional base URL where `onnxruntime-web` `.wasm` assets are served in browser apps.
  */
 data class OnnxSessionOptions(

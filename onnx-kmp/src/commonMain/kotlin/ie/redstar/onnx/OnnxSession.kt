@@ -1,5 +1,12 @@
 package ie.redstar.onnx
 
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
 /**
  * Serialized, resource-owning ONNX inference session.
  *
@@ -33,4 +40,41 @@ interface OnnxSession {
 
     /** Releases native or worker session resources. Safe to call multiple times. */
     suspend fun close()
+}
+
+internal abstract class SerializedOnnxSession(
+    private val context: CoroutineContext = EmptyCoroutineContext,
+) : OnnxSession {
+    private val mutex = Mutex()
+    private var closed = false
+
+    final override suspend fun run(
+        inputs: Map<String, FloatTensor>,
+        outputNames: List<String>,
+    ): Map<String, FloatTensor> {
+        requireInference(outputNames.isNotEmpty()) { "At least one output tensor name is required" }
+        return withContext(context) {
+            mutex.withLock {
+                if (closed) throw OnnxSessionClosedException()
+                executeRun(inputs, outputNames)
+            }
+        }
+    }
+
+    final override suspend fun close() {
+        withContext(context + NonCancellable) {
+            mutex.withLock {
+                if (closed) return@withLock
+                closed = true
+                release()
+            }
+        }
+    }
+
+    protected abstract suspend fun executeRun(
+        inputs: Map<String, FloatTensor>,
+        outputNames: List<String>,
+    ): Map<String, FloatTensor>
+
+    protected abstract suspend fun release()
 }

@@ -10,7 +10,7 @@ class FloatTensor(
         get() = values.size
 
     init {
-        val expectedCount = computeExpectedCount(shape)
+        val expectedCount = checkedElementCount(shape, Int.MAX_VALUE)
         require(values.size == expectedCount) {
             "FloatTensor values.size (${values.size}) does not match shape ${shape.contentToString()} ($expectedCount)"
         }
@@ -25,52 +25,25 @@ class FloatTensor(
     override fun hashCode(): Int = 31 * shape.contentHashCode() + values.contentHashCode()
 
     override fun toString(): String = "FloatTensor(shape=${shape.contentToString()}, elementCount=$elementCount)"
-
-    private companion object {
-        fun computeExpectedCount(shape: LongArray): Int {
-            var hasZero = false
-            for (dim in shape) {
-                require(dim >= 0L) { "Tensor dimension must be non-negative, got $dim" }
-                if (dim == 0L) {
-                    hasZero = true
-                }
-            }
-            if (hasZero) return 0
-            var product = 1L
-            for (dim in shape) {
-                require(product <= Int.MAX_VALUE.toLong() / dim) {
-                    "Tensor element count overflows Int.MAX_VALUE for shape ${shape.contentToString()}"
-                }
-                product *= dim
-            }
-            return product.toInt()
-        }
-    }
 }
 
-internal fun validatedConcreteElementCount(
-    name: String,
-    shape: LongArray,
-    maxOutputElements: Int,
-): Int {
-    var hasZero = false
-    for (dim in shape) {
-        if (dim < 0L) {
-            throw OnnxInferenceException("Concrete output tensor '$name' has negative dimension $dim")
-        }
-        if (dim == 0L) {
-            hasZero = true
-        }
+internal fun validatedConcreteElementCount(name: String, shape: LongArray, maxOutputElements: Int): Int =
+    try {
+        checkedElementCount(shape, maxOutputElements)
+    } catch (error: IllegalArgumentException) {
+        throw OnnxInferenceException("Invalid output tensor '$name': ${error.message}", error)
     }
-    if (hasZero) return 0
-    var product = 1L
+
+private fun checkedElementCount(shape: LongArray, limit: Int): Int {
+    // Check every dimension before multiplying. A zero anywhere makes the product zero.
     for (dim in shape) {
-        if (product > maxOutputElements.toLong() / dim) {
-            throw OnnxInferenceException(
-                "Output tensor '$name' exceeds maxOutputElements ($maxOutputElements)",
-            )
-        }
-        product *= dim
+        require(dim >= 0) { "Tensor dimension must be non-negative, got $dim" }
     }
-    return product.toInt()
+    if (0L in shape) return 0
+    var count = 1L
+    for (dim in shape) {
+        require(count <= limit / dim) { "Tensor shape ${shape.contentToString()} exceeds $limit elements" }
+        count *= dim
+    }
+    return count.toInt()
 }

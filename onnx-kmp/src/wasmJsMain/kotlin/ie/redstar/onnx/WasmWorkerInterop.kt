@@ -10,19 +10,11 @@ internal interface OnnxWorkerHandle {
         onError: (String) -> Unit,
     )
 
-    fun postInit(
-        id: Int,
-        sourceKind: String,
-        modelBytes: JsAny?,
-        modelUrl: String?,
-        intraOpNumThreads: Int?,
-        interOpNumThreads: Int?,
-        webOrtAssetBaseUrl: String?,
-    )
+    fun postInit(id: Int, source: OnnxModelSource, options: OnnxSessionOptions)
 
     fun postRun(
         id: Int,
-        inputs: List<Pair<String, FloatTensor>>,
+        inputs: Map<String, FloatTensor>,
         outputNames: List<String>,
         maxOutputElements: Int,
     )
@@ -42,30 +34,23 @@ internal class BrowserOnnxWorkerHandle : OnnxWorkerHandle {
         installOnnxWorkerCallbacks(worker, onMessage, onError)
     }
 
-    override fun postInit(
-        id: Int,
-        sourceKind: String,
-        modelBytes: JsAny?,
-        modelUrl: String?,
-        intraOpNumThreads: Int?,
-        interOpNumThreads: Int?,
-        webOrtAssetBaseUrl: String?,
-    ) {
-        postWorkerInit(
-            worker = worker,
-            id = id,
-            sourceKind = sourceKind,
-            modelBytes = modelBytes,
-            modelUrl = modelUrl,
-            intraOpNumThreads = intraOpNumThreads ?: 0,
-            interOpNumThreads = interOpNumThreads ?: 0,
-            webOrtAssetBaseUrl = webOrtAssetBaseUrl,
-        )
+    override fun postInit(id: Int, source: OnnxModelSource, options: OnnxSessionOptions) {
+        val base = browserBaseUrl()
+        val assetBase = options.webOrtAssetBaseUrl?.let { resolveBrowserUrl(it, base) }
+        val threads = options.intraOpNumThreads ?: 1
+        when (source) {
+            is OnnxModelSource.Bytes ->
+                postWorkerInit(worker, id, WasmTypedArrayCopy.toJsUint8Array(source.bytes), null, threads, assetBase)
+            is OnnxModelSource.WebUrl ->
+                postWorkerInit(worker, id, null, resolveBrowserUrl(source.url, base), threads, assetBase)
+            is OnnxModelSource.FilePath ->
+                throw OnnxUnavailableException("OnnxModelSource.FilePath is not supported on Web")
+        }
     }
 
     override fun postRun(
         id: Int,
-        inputs: List<Pair<String, FloatTensor>>,
+        inputs: Map<String, FloatTensor>,
         outputNames: List<String>,
         maxOutputElements: Int,
     ) {
@@ -145,33 +130,20 @@ private external fun installOnnxWorkerCallbacks(
 
 @JsFun(
     """
-    (worker, id, sourceKind, modelBytes, modelUrl, intraOpNumThreads, interOpNumThreads, webOrtAssetBaseUrl) => {
-      const msg = {
-        id,
-        type: "init",
-        sourceKind,
-        bytes: modelBytes,
-        modelUrl,
-        intraOpNumThreads: intraOpNumThreads > 0 ? intraOpNumThreads : null,
-        interOpNumThreads: interOpNumThreads > 0 ? interOpNumThreads : null,
-        webOrtAssetBaseUrl,
-      };
-      if (modelBytes && modelBytes.buffer) {
-        worker.postMessage(msg, [modelBytes.buffer]);
-      } else {
-        worker.postMessage(msg);
-      }
+    (worker, id, bytes, modelUrl, intraOpNumThreads, webOrtAssetBaseUrl) => {
+      worker.postMessage(
+        { id, type: "init", bytes, modelUrl, intraOpNumThreads, webOrtAssetBaseUrl },
+        bytes ? [bytes.buffer] : []
+      );
     }
     """,
 )
 private external fun postWorkerInit(
     worker: JsAny,
     id: Int,
-    sourceKind: String,
     modelBytes: JsAny?,
     modelUrl: String?,
     intraOpNumThreads: Int,
-    interOpNumThreads: Int,
     webOrtAssetBaseUrl: String?,
 )
 
