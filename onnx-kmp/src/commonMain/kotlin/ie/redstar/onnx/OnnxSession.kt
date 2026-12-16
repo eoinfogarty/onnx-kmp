@@ -32,7 +32,12 @@ interface OnnxSession : AutoCloseable {
             ?: throw OnnxException("Missing output tensor '$outputName'")
     }
 
-    /** Releases native or Web Worker resources. Safe to call multiple times. */
+    /**
+     * Releases native or Web Worker resources. Safe to call multiple times.
+     *
+     * Waits for any active [run] to finish on Android, JVM, and iOS; on Web, terminates the
+     * worker immediately and fails any in-flight [run].
+     */
     override fun close()
 
     companion object {

@@ -4,6 +4,8 @@ package ie.redstar.onnx
 
 import kotlin.js.JsAny
 
+private const val MAX_JS_SAFE_INTEGER = 9_007_199_254_740_991L
+
 internal interface OnnxWorkerHandle {
     fun setCallbacks(
         onMessage: (id: Int, payload: JsAny?, error: String?) -> Unit,
@@ -64,7 +66,10 @@ internal class BrowserOnnxWorkerHandle : OnnxWorkerHandle {
             val (typeName, jsData) = encodeTensor(tensor)
             val jsShape = newJsArray()
             for (dim in tensor.shape) {
-                pushJsInt(jsShape, dim.toInt())
+                requireOnnx(dim <= MAX_JS_SAFE_INTEGER) {
+                    "Tensor dimension $dim exceeds JavaScript safe integer range"
+                }
+                pushJsNumber(jsShape, dim.toDouble())
             }
             pushJsInputSpec(jsInputs, transfer, name, typeName, jsData, jsShape)
         }

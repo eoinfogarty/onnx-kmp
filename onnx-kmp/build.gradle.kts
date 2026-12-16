@@ -1,10 +1,13 @@
 import com.vanniktech.maven.publish.JavadocJar
 import com.vanniktech.maven.publish.KotlinMultiplatform
 import com.vanniktech.maven.publish.SourcesJar
+import org.gradle.api.tasks.PathSensitivity
 import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
-import org.jetbrains.kotlin.gradle.targets.native.tasks.KotlinNativeSimulatorTest
+import java.io.File
+import java.nio.file.Files
+import java.security.MessageDigest
 import java.util.zip.ZipFile
 
 plugins {
@@ -30,20 +33,114 @@ dependencies {
     }
 }
 
-val prepareIosOnnxRuntime = tasks.register<Exec>("prepareIosOnnxRuntime") {
+val prepareIosOnnxRuntime = tasks.register("prepareIosOnnxRuntime") {
     group = "onnx"
     description = "Verify ONNX Runtime for iOS and build the C bridge for device and simulator."
     onlyIf { System.getProperty("os.name").startsWith("Mac") }
-    val script = rootProject.file("scripts/prepare_ios.sh")
-    val sources = file("src/nativeInterop/cinterop")
-    val output = layout.buildDirectory.dir("native/ios").get().asFile
     val runtimeFiles = iosRuntime.incoming.files
-    inputs.files(script, sources, runtimeFiles)
-    outputs.dir(output)
-    executable("bash")
-    argumentProviders.add(CommandLineArgumentProvider {
-        listOf(script.path, runtimeFiles.singleFile.path, sources.path, output.path)
-    })
+    val sourcesDir = layout.projectDirectory.dir("src/nativeInterop/cinterop")
+    val outDir = layout.buildDirectory.dir("native/ios")
+    inputs.files(runtimeFiles).withPathSensitivity(PathSensitivity.NAME_ONLY)
+    inputs.dir(sourcesDir).withPathSensitivity(PathSensitivity.RELATIVE)
+    outputs.dir(outDir)
+
+    doLast {
+        fun sha256(file: File): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buf = ByteArray(8192)
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    digest.update(buf, 0, read)
+                }
+            }
+            return digest.digest().joinToString("") { "%02x".format(it) }
+        }
+
+        fun unzipPrefix(archive: File, prefix: String, destDir: File) {
+            val destPrefix = destDir.canonicalPath + File.separator
+            ZipFile(archive).use { zip ->
+                for (entry in zip.entries()) {
+                    if (entry.isDirectory || !entry.name.startsWith(prefix)) continue
+                    val outFile = destDir.resolve(entry.name)
+                    check(outFile.canonicalPath.startsWith(destPrefix)) {
+                        "Refusing zip entry outside target directory: ${entry.name}"
+                    }
+                    outFile.parentFile.mkdirs()
+                    zip.getInputStream(entry).use { input -> outFile.outputStream().use(input::copyTo) }
+                }
+            }
+        }
+
+        fun runTool(vararg args: String) {
+            val process = ProcessBuilder(*args).redirectErrorStream(true).start()
+            val output = process.inputStream.bufferedReader().use { it.readText() }
+            val exit = process.waitFor()
+            check(exit == 0) { "Command failed ($exit): ${args.joinToString(" ")}\n$output" }
+        }
+
+        fun buildSlice(
+            outRoot: File,
+            workDir: File,
+            cSource: File,
+            targetName: String,
+            sdk: String,
+            frameworkDir: File,
+            minVersionFlag: String,
+        ) {
+            val targetDir = outRoot.resolve(targetName).apply { mkdirs() }
+            val objFile = workDir.resolve("onnx_kmp_$targetName.o")
+            val bridgeLib = targetDir.resolve("libonnx_kmp.a").apply { delete() }
+            val ortLib = targetDir.resolve("libonnxruntime.a")
+
+            runTool(
+                "xcrun", "--sdk", sdk, "clang", "-arch", "arm64", minVersionFlag,
+                "-O2", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                "-F", frameworkDir.absolutePath, "-c", cSource.absolutePath, "-o", objFile.absolutePath,
+            )
+            runTool("xcrun", "ar", "rcs", bridgeLib.absolutePath, objFile.absolutePath)
+            runTool(
+                "xcrun", "lipo", frameworkDir.resolve("onnxruntime.framework/onnxruntime").absolutePath,
+                "-thin", "arm64", "-output", ortLib.absolutePath,
+            )
+        }
+
+        val nugetSha256 = "30df119bd9164eaa187666d93147448fdd4a9a1a3caf83f1505daf7af2d1c5d2"
+        val podZipSha256 = "e6f1670c14406fd9f082bb400ab197a9b0a9646058ca6366e40642e2b54a2ea"
+        val archive = runtimeFiles.singleFile
+        val workDir = Files.createTempDirectory("onnx-ios-").toFile()
+        try {
+            val xcframeworkZip = when (val digest = sha256(archive)) {
+                nugetSha256 -> workDir.resolve("runtime.zip").also { dest ->
+                    ZipFile(archive).use { zip ->
+                        val entry = checkNotNull(zip.getEntry("runtimes/ios/native/onnxruntime.xcframework.zip")) {
+                            "Missing iOS xcframework inside ${archive.name}"
+                        }
+                        zip.getInputStream(entry).use { input -> dest.outputStream().use(input::copyTo) }
+                    }
+                }
+                podZipSha256 -> archive
+                else -> error("Unexpected ONNX Runtime SHA-256 for ${archive.name}: $digest")
+            }
+
+            unzipPrefix(xcframeworkZip, "onnxruntime.xcframework/ios-", workDir)
+            val xcframeworkRoot = workDir.resolve("onnxruntime.xcframework")
+            val cSource = sourcesDir.asFile.resolve("onnx_kmp.c")
+            val outRoot = outDir.get().asFile
+
+            buildSlice(
+                outRoot, workDir, cSource, "iosArm64", "iphoneos",
+                xcframeworkRoot.resolve("ios-arm64"), "-miphoneos-version-min=15.1",
+            )
+            buildSlice(
+                outRoot, workDir, cSource, "iosSimulatorArm64", "iphonesimulator",
+                xcframeworkRoot.resolve("ios-arm64_x86_64-simulator"), "-mios-simulator-version-min=15.1",
+            )
+        } finally {
+            workDir.deleteRecursively()
+        }
+    }
 }
 
 kotlin {
@@ -168,12 +265,6 @@ tasks.matching { it.name == "wasmJsTestProcessResources" }.configureEach {
 
 kotlin.sourceSets.getByName("wasmJsTest").resources.srcDir(layout.buildDirectory.dir("test-ort-assets"))
 
-tasks.withType<KotlinNativeSimulatorTest>().configureEach {
-    val fixturesDir = layout.projectDirectory.dir("src/commonTest/resources/ie/redstar/onnx/fixtures")
-    inputs.dir(fixturesDir).withPathSensitivity(PathSensitivity.RELATIVE)
-    environment("SIMCTL_CHILD_ONNX_TEST_FIXTURES_DIR", fixturesDir.asFile.absolutePath)
-}
-
 detekt {
     toolVersion = libs.versions.detekt.get()
     config.setFrom(files(rootProject.file("gradle/detekt.yml")))
@@ -220,16 +311,41 @@ registerArchiveCheck(
     entry = "ie/redstar/onnx/worker.mjs",
 )
 
-tasks.register<Exec>("verifyIosPackaging") {
+tasks.register("verifyIosPackaging") {
     group = "verification"
     onlyIf { System.getProperty("os.name").startsWith("Mac") }
     dependsOn("cinteropOnnx_kmpIosArm64", "cinteropOnnx_kmpIosSimulatorArm64")
-    val classes = layout.buildDirectory.dir("classes/kotlin").get().asFile
-    val packaged = listOf("iosArm64", "iosSimulatorArm64").map {
-        classes.resolve("$it/main/cinterop/onnx-kmp-cinterop-onnx_kmp/default/targets")
+    val targetDirs = listOf("iosArm64", "iosSimulatorArm64").map {
+        layout.buildDirectory.dir("classes/kotlin/$it/main/cinterop/onnx-kmp-cinterop-onnx_kmp/default/targets")
     }
-    inputs.files(packaged)
-    commandLine("bash", rootProject.file("scripts/verify_ios.sh"), *packaged.toTypedArray())
+    inputs.files(targetDirs)
+
+    doLast {
+        fun runTool(vararg args: String): String {
+            val process = ProcessBuilder(*args).redirectErrorStream(true).start()
+            val output = process.inputStream.bufferedReader().use { it.readText() }
+            val exit = process.waitFor()
+            check(exit == 0) { "Command failed ($exit): ${args.joinToString(" ")}\n$output" }
+            return output
+        }
+
+        val minOsRegex = Regex("""minos 15\.1$""", RegexOption.MULTILINE)
+        for (targetDir in targetDirs.map { it.get().asFile }) {
+            for (library in listOf("libonnxruntime.a", "libonnx_kmp.a")) {
+                val archive = checkNotNull(
+                    targetDir.walkTopDown().singleOrNull {
+                        it.isFile && it.name == library && it.parentFile?.name == "included"
+                    },
+                ) { "Missing $library under ${targetDir.absolutePath}" }
+                val archs = runTool("xcrun", "lipo", "-archs", archive.absolutePath).trim()
+                check(archs == "arm64") { "Expected arm64 only in ${archive.name}, found '$archs'" }
+                val loadCommands = runTool("xcrun", "otool", "-l", archive.absolutePath)
+                check(minOsRegex.containsMatchIn(loadCommands)) {
+                    "Expected minimum iOS 15.1 in ${archive.name}"
+                }
+            }
+        }
+    }
 }
 
 mavenPublishing {

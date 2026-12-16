@@ -4,8 +4,7 @@
 
 ## Layout
 
-- `onnx-kmp/` — Core KMP library (`ie.redstar.onnx`), including the iOS C bridge (`src/nativeInterop/cinterop/onnx_kmp.{h,c,def}`) and Web Worker (`src/wasmJsMain/resources/ie/redstar/onnx/worker.mjs`).
-- `scripts/` — iOS xcframework preparation and verification scripts (`prepare_ios.sh`, `verify_ios.sh`).
+- `onnx-kmp/` — Core KMP library (`ie.redstar.onnx`), including the iOS C bridge (`src/nativeInterop/cinterop/onnx_kmp.{h,c,def}`), iOS framework preparation/verification tasks (`onnx-kmp/build.gradle.kts`), and Web Worker (`src/wasmJsMain/resources/ie/redstar/onnx/worker.mjs`).
 - `example/` — Minimal CLI (`example/cli`), Compose Multiplatform MNIST digit playground (`example/composeApp`), Android entry (`example/androidApp`), and Xcode project (`example/iosApp`).
 
 ## Validation

@@ -8,7 +8,7 @@ import kotlin.js.JsAny
 internal external fun newJsArray(): JsAny
 
 @JsFun("(arr, v) => { arr.push(v); }")
-internal external fun pushJsInt(arr: JsAny, v: Int)
+internal external fun pushJsNumber(arr: JsAny, v: Double)
 
 @JsFun("(arr, v) => { arr.push(v); }")
 internal external fun pushJsString(arr: JsAny, v: String)
