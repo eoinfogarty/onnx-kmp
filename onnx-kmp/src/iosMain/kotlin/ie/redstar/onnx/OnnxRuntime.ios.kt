@@ -13,9 +13,6 @@ import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.toKString
 import kotlinx.cinterop.usePinned
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.IO
-import kotlinx.coroutines.withContext
 
 /** iOS implementation backed by statically linked official Microsoft ONNX Runtime (`1.30.0`). */
 actual object OnnxRuntime {
@@ -50,17 +47,17 @@ internal actual suspend fun openSessionFromPath(
 private suspend inline fun openIosSession(
     options: OnnxSessionOptions,
     crossinline create: (intra: Int, inter: Int, useAutoEp: Int) -> COpaquePointer?,
-): OnnxSession = withContext(Dispatchers.IO) {
+): OnnxSession = openOnIo {
     val intra = options.intraOpNumThreads ?: 0
     val inter = options.interOpNumThreads ?: 0
     val useAutoEp = if (options.executionProvider == OnnxExecutionProvider.AUTO) 1 else 0
     val handle = requireOnnxNotNull(create(intra, inter, useAutoEp)) {
         "Cannot allocate native ONNX session"
     }
-    val failure = onnx_kmp_session_error(handle.reinterpret())?.toKString()
-    if (failure != null) {
-        onnx_kmp_close(handle.reinterpret())
-        throw OnnxException("Failed to open ONNX session: $failure")
-    }
-    IosOnnxSession(handle)
+    runCatching {
+        onnx_kmp_session_error(handle.reinterpret())?.let {
+            throw OnnxException("Failed to open ONNX session: ${it.toKString()}")
+        }
+        IosOnnxSession(handle)
+    }.onFailure { onnx_kmp_close(handle.reinterpret()) }.getOrThrow()
 }
