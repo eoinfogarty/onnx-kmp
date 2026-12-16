@@ -5,12 +5,11 @@
 ## Layout
 
 - `onnx-kmp/` — Core KMP library (`ie.redstar.onnx`), including the iOS C bridge (`src/nativeInterop/cinterop/onnx_kmp.{h,c,def}`) and Web Worker (`src/wasmJsMain/resources/ie/redstar/onnx/worker.mjs`).
-- `scripts/` — Synthetic ONNX test fixture generator (`generate_test_models.py`) and iOS xcframework preparation/verification scripts (`prepare_ios.sh`, `verify_ios.sh`).
+- `scripts/` — iOS xcframework preparation and verification scripts (`prepare_ios.sh`, `verify_ios.sh`).
 - `example/` — Minimal CLI (`example/cli`), Compose Multiplatform MNIST digit playground (`example/composeApp`), Android entry (`example/androidApp`), and Xcode project (`example/iosApp`).
 
 ## Validation
 
-- Regenerate synthetic ONNX fixtures: `python3 scripts/generate_test_models.py`
 - Run platform tests:
   - JVM: `./gradlew :onnx-kmp:jvmTest :example:composeApp:jvmTest :example:cli:run`
   - Android: `./gradlew :onnx-kmp:testAndroidHostTest :onnx-kmp:verifyAndroidPackaging :example:androidApp:assembleDebug` (and `:onnx-kmp:connectedAndroidDeviceTest` with a connected device/emulator)

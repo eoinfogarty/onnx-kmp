@@ -1,5 +1,6 @@
 package ie.redstar.onnx
 
+import java.nio.file.Files
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertFailsWith
@@ -13,8 +14,11 @@ class FromPathContractTest {
             OnnxSession.fromPath(" ")
         }
         if (!OnnxRuntime.isAvailable) return@runTest
-        val filePath = checkNotNull(fixtureFilePathOrNull("linear_dynamic.onnx"))
-        OnnxSession.fromPath(filePath).use { session ->
+        val file = Files.createTempFile("onnx-linear-", ".onnx").toFile().apply {
+            deleteOnExit()
+            writeBytes(SyntheticOnnxModels.linearDynamic())
+        }
+        OnnxSession.fromPath(file.absolutePath).use { session ->
             val out = session.runSingle(
                 OnnxTensor.Float32(floatArrayOf(2f, 3f, 4f), longArrayOf(1L, 3L)),
             ) as OnnxTensor.Float32
