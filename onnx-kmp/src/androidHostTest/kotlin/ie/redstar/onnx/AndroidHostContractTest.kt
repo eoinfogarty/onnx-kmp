@@ -12,7 +12,7 @@ class AndroidHostContractTest {
         assertEquals("1.30.0", OnnxRuntime.runtimeVersion)
         assertFalse(OnnxRuntime.isAvailable)
         assertFailsWith<OnnxException> {
-            OnnxSession.fromBytes(loadFixtureBytes("linear_dynamic.onnx"))
+            OnnxSession.fromBytes(SyntheticOnnxModels.linearDynamic())
         }
     }
 }

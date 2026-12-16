@@ -21,7 +21,7 @@ class OnnxConformanceTest {
     fun runsDynamicLinearModelFromBytes() = runTest {
         if (!OnnxRuntime.isAvailable) return@runTest
         val options = OnnxSessionOptions(intraOpNumThreads = 1, interOpNumThreads = 1)
-        OnnxSession.fromBytes(loadFixtureBytes("linear_dynamic.onnx"), options).use { session ->
+        OnnxSession.fromBytes(SyntheticOnnxModels.linearDynamic(), options).use { session ->
             assertEquals(1, session.inputs.size)
             assertEquals("input", session.inputs[0].name)
             assertEquals(OnnxElementType.FLOAT32, session.inputs[0].elementType)
@@ -63,7 +63,7 @@ class OnnxConformanceTest {
     @Test
     fun runsMultiDtypeTensors() = runTest {
         if (!OnnxRuntime.isAvailable) return@runTest
-        OnnxSession.fromBytes(loadFixtureBytes("multi_dtype.onnx")).use { session ->
+        OnnxSession.fromBytes(SyntheticOnnxModels.multiDtype()).use { session ->
             assertEquals(
                 listOf(
                     OnnxElementType.INT64,
@@ -97,13 +97,13 @@ class OnnxConformanceTest {
     fun runsWithAutoExecutionProvider() = runTest {
         if (!OnnxRuntime.isAvailable) return@runTest
         val options = OnnxSessionOptions(executionProvider = OnnxExecutionProvider.AUTO)
-        OnnxSession.fromBytes(loadFixtureBytes("linear_dynamic.onnx"), options).use { session ->
+        OnnxSession.fromBytes(SyntheticOnnxModels.linearDynamic(), options).use { session ->
             val out = session.runSingle(
                 OnnxTensor.Float32(floatArrayOf(2f, 3f, 4f), longArrayOf(1L, 3L)),
             ) as OnnxTensor.Float32
             assertFloatArrayClose(floatArrayOf(-1.75f, 7.5f), out.values)
         }
-        OnnxSession.fromBytes(loadFixtureBytes("multi_dtype.onnx"), options).use { session ->
+        OnnxSession.fromBytes(SyntheticOnnxModels.multiDtype(), options).use { session ->
             val outputs = session.run(
                 mapOf(
                     "i64" to OnnxTensor.Int64(longArrayOf(1L, 2L), longArrayOf(1L, 2L)),
@@ -120,7 +120,7 @@ class OnnxConformanceTest {
     @Test
     fun supportsMultiOutputAndSubsetSelection() = runTest {
         if (!OnnxRuntime.isAvailable) return@runTest
-        OnnxSession.fromBytes(loadFixtureBytes("split_named.onnx")).use { session ->
+        OnnxSession.fromBytes(SyntheticOnnxModels.splitNamed()).use { session ->
             assertEquals(listOf("output0", "output1"), session.outputs.map { it.name })
             val input = OnnxTensor.Float32(floatArrayOf(1f, 2f, 3f, 4f), longArrayOf(1L, 4L))
 
@@ -150,7 +150,7 @@ class OnnxConformanceTest {
     @Test
     fun supportsMultiInputInference() = runTest {
         if (!OnnxRuntime.isAvailable) return@runTest
-        OnnxSession.fromBytes(loadFixtureBytes("add_two.onnx")).use { session ->
+        OnnxSession.fromBytes(SyntheticOnnxModels.addTwo()).use { session ->
             val a = OnnxTensor.Float32(floatArrayOf(1.5f, -2.0f, 3.25f), longArrayOf(1L, 3L))
             val b = OnnxTensor.Float32(floatArrayOf(2.5f, 5.0f, -1.25f), longArrayOf(1L, 3L))
             val outputs = session.run(mapOf("a" to a, "b" to b))
@@ -171,7 +171,7 @@ class OnnxConformanceTest {
             OnnxSession.fromBytes(byteArrayOf(1, 2, 3, 4))
         }
 
-        OnnxSession.fromBytes(loadFixtureBytes("linear_dynamic.onnx")).use { session ->
+        OnnxSession.fromBytes(SyntheticOnnxModels.linearDynamic()).use { session ->
             assertFailsWith<OnnxException> {
                 session.run(
                     inputs = mapOf("wrong" to OnnxTensor.Float32(floatArrayOf(1f, 2f, 3f), longArrayOf(1L, 3L))),
@@ -195,7 +195,7 @@ class OnnxConformanceTest {
     @Test
     fun serializesConcurrentCallsAndRejectsPostCloseExecution() = runTest {
         if (!OnnxRuntime.isAvailable) return@runTest
-        val session = OnnxSession.fromBytes(loadFixtureBytes("linear_dynamic.onnx"))
+        val session = OnnxSession.fromBytes(SyntheticOnnxModels.linearDynamic())
         try {
             val results = coroutineScope {
                 (0 until 6).map { idx ->

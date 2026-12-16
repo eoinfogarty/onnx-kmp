@@ -1,25 +1,10 @@
-@file:OptIn(kotlin.js.ExperimentalWasmJsInterop::class)
-
 package ie.redstar.onnx
 
-import kotlin.js.JsAny
-import kotlin.js.Promise
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
-import kotlinx.coroutines.await
 import kotlinx.coroutines.test.runTest
-
-internal actual suspend fun loadFixtureBytes(name: String): ByteArray {
-    val jsBytes = fetchBinary("/fixtures/$name").await<JsAny>()
-    val length = jsBytesLength(jsBytes)
-    return ByteArray(length) { index -> jsByteAt(jsBytes, index).toByte() }
-}
-
-internal actual fun fixtureFilePathOrNull(name: String): String? = null
-
-internal actual fun fixtureWebUrlOrNull(name: String): String? = "/fixtures/$name"
 
 class WasmBrowserSessionTest {
     @Test
@@ -40,9 +25,8 @@ class WasmBrowserSessionTest {
             assertTrue(abs(7.5f - out.values[1]) <= 1e-4f)
         }
 
-        val bytes = loadFixtureBytes("linear_dynamic.onnx")
         OnnxSession.fromBytes(
-            bytes = bytes,
+            bytes = SyntheticOnnxModels.linearDynamic(),
             ortAssetBaseUrl = "/custom-ort/",
         ).use { session ->
             val out = session.runSingle(input) as OnnxTensor.Float32
@@ -51,19 +35,3 @@ class WasmBrowserSessionTest {
         }
     }
 }
-
-@JsFun(
-    """
-    (url) => fetch(url).then((res) => {
-      if (!res.ok) throw new Error("Failed to fetch fixture " + url + ": HTTP " + res.status);
-      return res.arrayBuffer().then((buf) => new Uint8Array(buf));
-    })
-    """,
-)
-private external fun fetchBinary(url: String): Promise<JsAny>
-
-@JsFun("(arr) => arr.length")
-private external fun jsBytesLength(arr: JsAny): Int
-
-@JsFun("(arr, i) => arr[i]")
-private external fun jsByteAt(arr: JsAny, i: Int): Int
