@@ -212,10 +212,7 @@ internal class IosOnnxSession(
             } else {
                 onnx_kmp_get_outputs(handle.reinterpret())
             }
-            if (listPtr == null) {
-                onnx_kmp_close(handle.reinterpret())
-                throw OnnxException("Cannot allocate ONNX tensor metadata list")
-            }
+            if (listPtr == null) throw OnnxException("Cannot allocate ONNX tensor metadata list")
             return try {
                 val pointed = listPtr.pointed
                 requireOnnx(pointed.error == null) {
@@ -233,9 +230,6 @@ internal class IosOnnxSession(
                     }
                     OnnxTensorInfo(name, mapElementType(item.element_type), shape)
                 }
-            } catch (error: OnnxException) {
-                onnx_kmp_close(handle.reinterpret())
-                throw error
             } finally {
                 onnx_kmp_tensor_info_list_free(listPtr)
             }

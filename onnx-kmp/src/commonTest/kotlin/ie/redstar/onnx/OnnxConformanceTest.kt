@@ -94,6 +94,25 @@ class OnnxConformanceTest {
     }
 
     @Test
+    fun preservesUnsignedInputAndOutputMetadata() = runTest {
+        if (!OnnxRuntime.isAvailable) return@runTest
+        val expected = listOf(OnnxElementType.UINT16, OnnxElementType.UINT32, OnnxElementType.UINT64)
+        OnnxSession.fromBytes(SyntheticOnnxModels.unsignedIdentity()).use { session ->
+            assertEquals(expected, session.inputs.map { it.elementType })
+            assertEquals(expected, session.outputs.map { it.elementType })
+        }
+    }
+
+    @Test
+    fun rejectsUInt32OutputInsteadOfReturningANegativeInt32() = runTest {
+        if (!OnnxRuntime.isAvailable) return@runTest
+        OnnxSession.fromBytes(SyntheticOnnxModels.castToUInt32()).use { session ->
+            val input = OnnxTensor.Float32(floatArrayOf(3_000_000_000f), longArrayOf(1))
+            assertFailsWith<OnnxException> { session.runSingle(input) }
+        }
+    }
+
+    @Test
     fun runsWithAutoExecutionProvider() = runTest {
         if (!OnnxRuntime.isAvailable) return@runTest
         val options = OnnxSessionOptions(executionProvider = OnnxExecutionProvider.AUTO)

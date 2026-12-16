@@ -3,9 +3,12 @@ package ie.redstar.onnx
 internal object SyntheticOnnxModels {
     private const val ONNX_FLOAT = 1
     private const val ONNX_UINT8 = 2
+    private const val ONNX_UINT16 = 4
     private const val ONNX_INT32 = 6
     private const val ONNX_INT64 = 7
     private const val ONNX_BOOL = 9
+    private const val ONNX_UINT32 = 12
+    private const val ONNX_UINT64 = 13
     private const val ONNX_IR_VERSION = 7L
     private const val ONNX_OPSET = 13
 
@@ -55,6 +58,31 @@ internal object SyntheticOnnxModels {
         ),
         outputs = listOf(tensorValueInfo("sum", listOf(Dim.Fixed(1), Dim.Fixed(3)))),
     )
+
+    fun unsignedIdentity(): ByteArray {
+        val types = listOf(ONNX_UINT16, ONNX_UINT32, ONNX_UINT64)
+        val shape = listOf(Dim.Fixed(1))
+        return model(
+            graphName = "unsigned_identity",
+            nodes = types.map { node("Identity", listOf("in_$it"), listOf("out_$it"), "identity_$it") },
+            initializers = emptyList(),
+            inputs = types.map { tensorValueInfo("in_$it", shape, it) },
+            outputs = types.map { tensorValueInfo("out_$it", shape, it) },
+        )
+    }
+
+    fun castToUInt32(): ByteArray {
+        // Cast's "to" attribute is an AttributeProto of type INT.
+        val to = fieldString(1, "to") + fieldVarint(3, ONNX_UINT32.toLong()) + fieldVarint(20, 2)
+        val cast = node("Cast", listOf("input"), listOf("output"), "cast") + fieldBytes(5, to)
+        return model(
+            graphName = "cast_uint32",
+            nodes = listOf(cast),
+            initializers = emptyList(),
+            inputs = listOf(tensorValueInfo("input", listOf(Dim.Fixed(1)))),
+            outputs = listOf(tensorValueInfo("output", listOf(Dim.Fixed(1)), ONNX_UINT32)),
+        )
+    }
 
     fun multiDtype(): ByteArray {
         val cI64 = longArrayOf(1_000_000_000_000L, -5L)

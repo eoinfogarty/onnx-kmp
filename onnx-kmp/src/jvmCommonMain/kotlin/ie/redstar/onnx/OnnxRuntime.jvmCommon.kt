@@ -9,6 +9,7 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtException
 import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
+import ai.onnxruntime.TensorInfo.OnnxTensorType as OrtTensorType
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.FloatBuffer
@@ -50,14 +51,15 @@ internal expect fun configureAutoExecutionProvider(ortOptions: OrtSession.Sessio
 private suspend fun openJvmSession(
     options: OnnxSessionOptions,
     create: (OrtEnvironment, OrtSession.SessionOptions) -> OrtSession,
-): OnnxSession = withContext(Dispatchers.IO) {
+): OnnxSession = openOnIo {
     val env = acquireEnvironment()
     val session = createOrtSession(env, options, create)
-    try {
+    runCatching {
         JvmOnnxSession(environment = env, session = session)
-    } catch (error: OrtException) {
+    }.getOrElse { error ->
         session.close()
-        throw OnnxException("Failed to inspect ONNX model metadata", error)
+        if (error is OrtException) throw OnnxException("Failed to inspect ONNX model metadata", error)
+        throw error
     }
 }
 
@@ -219,16 +221,16 @@ internal class JvmOnnxSession(
         val info = tensor.info
         val shape = info.shape
         val count = validatedConcreteElementCount(name, shape)
-        return when (info.type) {
-            OnnxJavaType.FLOAT -> OnnxTensor.Float32(readFloats(name, tensor, count), shape)
-            OnnxJavaType.INT64 -> OnnxTensor.Int64(readLongs(name, tensor, count), shape)
-            OnnxJavaType.INT32 -> OnnxTensor.Int32(readInts(name, tensor, count), shape)
-            OnnxJavaType.UINT8 -> OnnxTensor.UInt8(readBytes(name, tensor, count), shape)
-            OnnxJavaType.BOOL -> {
+        return when (val type = mapElementType(info.onnxType)) {
+            OnnxElementType.FLOAT32 -> OnnxTensor.Float32(readFloats(name, tensor, count), shape)
+            OnnxElementType.INT64 -> OnnxTensor.Int64(readLongs(name, tensor, count), shape)
+            OnnxElementType.INT32 -> OnnxTensor.Int32(readInts(name, tensor, count), shape)
+            OnnxElementType.UINT8 -> OnnxTensor.UInt8(readBytes(name, tensor, count), shape)
+            OnnxElementType.BOOL -> {
                 val bytes = readBytes(name, tensor, count)
                 OnnxTensor.Bool(BooleanArray(count) { bytes[it] != 0.toByte() }, shape)
             }
-            else -> throw OnnxException("Unsupported output tensor type ${info.type} for '$name'")
+            else -> throw OnnxException("Unsupported output tensor type $type for '$name'")
         }
     }
 
@@ -290,21 +292,25 @@ internal class JvmOnnxSession(
         } else {
             val shape = nodeInfo.shape
             val normalizedShape = LongArray(shape.size) { shape[it].coerceAtLeast(-1L) }
-            OnnxTensorInfo(name, mapElementType(nodeInfo.type), normalizedShape)
+            OnnxTensorInfo(name, mapElementType(nodeInfo.onnxType), normalizedShape)
         }
     }
 
-    private fun mapElementType(type: OnnxJavaType): OnnxElementType = when (type) {
-        OnnxJavaType.FLOAT -> OnnxElementType.FLOAT32
-        OnnxJavaType.FLOAT16 -> OnnxElementType.FLOAT16
-        OnnxJavaType.DOUBLE -> OnnxElementType.FLOAT64
-        OnnxJavaType.INT8 -> OnnxElementType.INT8
-        OnnxJavaType.UINT8 -> OnnxElementType.UINT8
-        OnnxJavaType.INT16 -> OnnxElementType.INT16
-        OnnxJavaType.INT32 -> OnnxElementType.INT32
-        OnnxJavaType.INT64 -> OnnxElementType.INT64
-        OnnxJavaType.BOOL -> OnnxElementType.BOOL
-        OnnxJavaType.STRING -> OnnxElementType.STRING
+    // OnnxJavaType uses the same signed storage type for e.g. UINT32 and INT32.
+    private fun mapElementType(type: OrtTensorType): OnnxElementType = when (type) {
+        OrtTensorType.ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT -> OnnxElementType.FLOAT32
+        OrtTensorType.ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16 -> OnnxElementType.FLOAT16
+        OrtTensorType.ONNX_TENSOR_ELEMENT_DATA_TYPE_DOUBLE -> OnnxElementType.FLOAT64
+        OrtTensorType.ONNX_TENSOR_ELEMENT_DATA_TYPE_INT8 -> OnnxElementType.INT8
+        OrtTensorType.ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8 -> OnnxElementType.UINT8
+        OrtTensorType.ONNX_TENSOR_ELEMENT_DATA_TYPE_INT16 -> OnnxElementType.INT16
+        OrtTensorType.ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT16 -> OnnxElementType.UINT16
+        OrtTensorType.ONNX_TENSOR_ELEMENT_DATA_TYPE_INT32 -> OnnxElementType.INT32
+        OrtTensorType.ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT32 -> OnnxElementType.UINT32
+        OrtTensorType.ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64 -> OnnxElementType.INT64
+        OrtTensorType.ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT64 -> OnnxElementType.UINT64
+        OrtTensorType.ONNX_TENSOR_ELEMENT_DATA_TYPE_BOOL -> OnnxElementType.BOOL
+        OrtTensorType.ONNX_TENSOR_ELEMENT_DATA_TYPE_STRING -> OnnxElementType.STRING
         else -> OnnxElementType.UNKNOWN
     }
 }
