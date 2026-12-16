@@ -156,46 +156,47 @@ internal class IosOnnxSession(
         }
         return when (cTensor.element_type) {
             ORT_FLOAT32 -> {
-                requireOnnx(byteLen == (elemCount.toLong() * Float.SIZE_BYTES).toULong()) {
-                    "Output tensor '$name' byte size mismatch"
-                }
+                requireByteLength(name, byteLen, elemCount, Float.SIZE_BYTES)
                 val values = FloatArray(elemCount)
                 if (elemCount > 0) values.usePinned { memcpy(it.addressOf(0), src, byteLen) }
                 OnnxTensor.Float32(values, shape)
             }
             ORT_INT64 -> {
-                requireOnnx(byteLen == (elemCount.toLong() * Long.SIZE_BYTES).toULong()) {
-                    "Output tensor '$name' byte size mismatch"
-                }
+                requireByteLength(name, byteLen, elemCount, Long.SIZE_BYTES)
                 val values = LongArray(elemCount)
                 if (elemCount > 0) values.usePinned { memcpy(it.addressOf(0), src, byteLen) }
                 OnnxTensor.Int64(values, shape)
             }
             ORT_INT32 -> {
-                requireOnnx(byteLen == (elemCount.toLong() * Int.SIZE_BYTES).toULong()) {
-                    "Output tensor '$name' byte size mismatch"
-                }
+                requireByteLength(name, byteLen, elemCount, Int.SIZE_BYTES)
                 val values = IntArray(elemCount)
                 if (elemCount > 0) values.usePinned { memcpy(it.addressOf(0), src, byteLen) }
                 OnnxTensor.Int32(values, shape)
             }
-            ORT_UINT8 -> {
-                requireOnnx(byteLen == elemCount.toULong()) {
-                    "Output tensor '$name' byte size mismatch"
-                }
-                val values = ByteArray(elemCount)
-                if (elemCount > 0) values.usePinned { memcpy(it.addressOf(0), src, byteLen) }
-                OnnxTensor.UInt8(values, shape)
-            }
+            ORT_UINT8 -> OnnxTensor.UInt8(copyBytes(name, src, byteLen, elemCount), shape)
             ORT_BOOL -> {
-                requireOnnx(byteLen == elemCount.toULong()) {
-                    "Output tensor '$name' byte size mismatch"
-                }
-                val bytes = ByteArray(elemCount)
-                if (elemCount > 0) bytes.usePinned { memcpy(it.addressOf(0), src, byteLen) }
+                val bytes = copyBytes(name, src, byteLen, elemCount)
                 OnnxTensor.Bool(BooleanArray(elemCount) { bytes[it] != 0.toByte() }, shape)
             }
             else -> throw OnnxException("Unsupported output tensor type ${cTensor.element_type} for '$name'")
+        }
+    }
+
+    private fun copyBytes(
+        name: String,
+        src: COpaquePointer?,
+        byteLen: ULong,
+        elemCount: Int,
+    ): ByteArray {
+        requireByteLength(name, byteLen, elemCount, Byte.SIZE_BYTES)
+        val values = ByteArray(elemCount)
+        if (elemCount > 0) values.usePinned { memcpy(it.addressOf(0), src, byteLen) }
+        return values
+    }
+
+    private fun requireByteLength(name: String, actual: ULong, elemCount: Int, elemSize: Int) {
+        requireOnnx(actual == (elemCount.toLong() * elemSize).toULong()) {
+            "Output tensor '$name' byte size mismatch"
         }
     }
 

@@ -48,7 +48,7 @@ For shared code, start with the JVM tests. All platform suites share the synthet
 | iOS device compile + simulator tests | `./gradlew :onnx-kmp:compileKotlinIosArm64 :onnx-kmp:iosSimulatorArm64Test` |
 | Web (Chrome) | `./gradlew :onnx-kmp:wasmJsBrowserTest` |
 
-Building iOS from source requires macOS and Xcode. Gradle fetches `Microsoft.ML.OnnxRuntime` from NuGet and checks its SHA-256 in [prepare_ios.sh](../scripts/prepare_ios.sh) before extracting the iOS framework. To use a local copy, pass `-Ponnx.iosArchivePath=/path/to/archive` with the pinned NuGet package or original `onnxruntime-c` pod zip.
+Building iOS from source requires macOS and Xcode. Gradle fetches `Microsoft.ML.OnnxRuntime` from NuGet and checks its SHA-256 in `prepareIosOnnxRuntime` ([onnx-kmp/build.gradle.kts](../onnx-kmp/build.gradle.kts)) before extracting the iOS framework. To use a local copy, pass `-Ponnx.iosArchivePath=/path/to/archive` with the pinned NuGet package or original `onnxruntime-c` pod zip.
 
 ## For maintainers
 

@@ -128,34 +128,50 @@ static OnnxKmpSession *alloc_session_shell(void) {
   return s;
 }
 
-OnnxKmpSession *onnx_kmp_create_from_file(
+static OnnxKmpSession *create_session_with_fallback(
   const char *path,
+  const uint8_t *bytes,
+  size_t byte_count,
   int32_t intra_op_threads,
   int32_t inter_op_threads,
   int32_t use_auto_ep
 ) {
   OnnxKmpSession *s = alloc_session_shell();
   if (!s || s->error) return s;
-  if (!path || path[0] == '\0') {
-    s->error = dup_cstr("Model path must not be empty");
-    return s;
-  }
-  int auto_applied = 0;
-  OrtSessionOptions *opts = build_session_options(
-    s->api, intra_op_threads, inter_op_threads, use_auto_ep, &auto_applied, &s->error
-  );
-  if (!opts) return s;
-  s->error = take_ort_error(s->api, s->api->CreateSession(g_ort_env, path, opts, &s->session));
-  s->api->ReleaseSessionOptions(opts);
-  if (s->error && auto_applied) {
+  int auto_ep = use_auto_ep;
+  for (int attempt = 0; attempt < 2; attempt++) {
+    int auto_applied = 0;
+    OrtSessionOptions *opts = build_session_options(
+      s->api, intra_op_threads, inter_op_threads, auto_ep, &auto_applied, &s->error
+    );
+    if (!opts) return s;
+    OrtStatus *status = path != NULL
+      ? s->api->CreateSession(g_ort_env, path, opts, &s->session)
+      : s->api->CreateSessionFromArray(g_ort_env, bytes, byte_count, opts, &s->session);
+    s->error = take_ort_error(s->api, status);
+    s->api->ReleaseSessionOptions(opts);
+    if (!s->error || !auto_applied) break;
     free(s->error);
     s->error = NULL;
-    opts = build_session_options(s->api, intra_op_threads, inter_op_threads, 0, NULL, &s->error);
-    if (!opts) return s;
-    s->error = take_ort_error(s->api, s->api->CreateSession(g_ort_env, path, opts, &s->session));
-    s->api->ReleaseSessionOptions(opts);
+    auto_ep = 0;
   }
   return s;
+}
+
+OnnxKmpSession *onnx_kmp_create_from_file(
+  const char *path,
+  int32_t intra_op_threads,
+  int32_t inter_op_threads,
+  int32_t use_auto_ep
+) {
+  if (!path || path[0] == '\0') {
+    OnnxKmpSession *s = alloc_session_shell();
+    if (s && !s->error) s->error = dup_cstr("Model path must not be empty");
+    return s;
+  }
+  return create_session_with_fallback(
+    path, NULL, 0, intra_op_threads, inter_op_threads, use_auto_ep
+  );
 }
 
 OnnxKmpSession *onnx_kmp_create_from_bytes(
@@ -165,34 +181,14 @@ OnnxKmpSession *onnx_kmp_create_from_bytes(
   int32_t inter_op_threads,
   int32_t use_auto_ep
 ) {
-  OnnxKmpSession *s = alloc_session_shell();
-  if (!s || s->error) return s;
   if (!bytes || byte_count == 0) {
-    s->error = dup_cstr("Model bytes must not be empty");
+    OnnxKmpSession *s = alloc_session_shell();
+    if (s && !s->error) s->error = dup_cstr("Model bytes must not be empty");
     return s;
   }
-  int auto_applied = 0;
-  OrtSessionOptions *opts = build_session_options(
-    s->api, intra_op_threads, inter_op_threads, use_auto_ep, &auto_applied, &s->error
+  return create_session_with_fallback(
+    NULL, bytes, byte_count, intra_op_threads, inter_op_threads, use_auto_ep
   );
-  if (!opts) return s;
-  s->error = take_ort_error(
-    s->api,
-    s->api->CreateSessionFromArray(g_ort_env, bytes, byte_count, opts, &s->session)
-  );
-  s->api->ReleaseSessionOptions(opts);
-  if (s->error && auto_applied) {
-    free(s->error);
-    s->error = NULL;
-    opts = build_session_options(s->api, intra_op_threads, inter_op_threads, 0, NULL, &s->error);
-    if (!opts) return s;
-    s->error = take_ort_error(
-      s->api,
-      s->api->CreateSessionFromArray(g_ort_env, bytes, byte_count, opts, &s->session)
-    );
-    s->api->ReleaseSessionOptions(opts);
-  }
-  return s;
 }
 
 const char *onnx_kmp_session_error(const OnnxKmpSession *session) {

@@ -88,32 +88,22 @@ private fun openWithAutoEpFallback(
     options: OnnxSessionOptions,
     create: (OrtEnvironment, OrtSession.SessionOptions) -> OrtSession,
 ): OrtSession {
-    val tryAuto = options.executionProvider == OnnxExecutionProvider.AUTO
-    var autoApplied = false
-    return try {
-        buildOrtOptions(options, applyAutoEp = tryAuto) { applied, ortOptions ->
-            autoApplied = applied
-            create(env, ortOptions)
+    var applyAutoEp = options.executionProvider == OnnxExecutionProvider.AUTO
+    while (true) {
+        var autoApplied = false
+        try {
+            return buildOrtOptions(options, applyAutoEp = applyAutoEp) { applied, ortOptions ->
+                autoApplied = applied
+                create(env, ortOptions)
+            }
+        } catch (error: OrtException) {
+            // Hardware/accelerator EP failed for this model; retry once on CPU.
+            if (!autoApplied) throw OnnxException("Failed to open ONNX session: ${error.message}", error)
+            applyAutoEp = false
+        } catch (error: IllegalArgumentException) {
+            throw OnnxException("Invalid ONNX session configuration: ${error.message}", error)
         }
-    } catch (error: OrtException) {
-        if (!autoApplied) throw OnnxException("Failed to open ONNX session: ${error.message}", error)
-        // Hardware/accelerator EP failed for this model; fall back cleanly to CPU.
-        createCpuFallbackSession(env, options, create)
-    } catch (error: IllegalArgumentException) {
-        throw OnnxException("Invalid ONNX session configuration: ${error.message}", error)
     }
-}
-
-private fun createCpuFallbackSession(
-    env: OrtEnvironment,
-    options: OnnxSessionOptions,
-    create: (OrtEnvironment, OrtSession.SessionOptions) -> OrtSession,
-): OrtSession = try {
-    buildOrtOptions(options, applyAutoEp = false) { _, ortOptions ->
-        create(env, ortOptions)
-    }
-} catch (error: OrtException) {
-    throw OnnxException("Failed to open ONNX session: ${error.message}", error)
 }
 
 private inline fun <T> buildOrtOptions(
@@ -222,9 +212,21 @@ internal class JvmOnnxSession(
         val shape = info.shape
         val count = validatedConcreteElementCount(name, shape)
         return when (val type = mapElementType(info.onnxType)) {
-            OnnxElementType.FLOAT32 -> OnnxTensor.Float32(readFloats(name, tensor, count), shape)
-            OnnxElementType.INT64 -> OnnxTensor.Int64(readLongs(name, tensor, count), shape)
-            OnnxElementType.INT32 -> OnnxTensor.Int32(readInts(name, tensor, count), shape)
+            OnnxElementType.FLOAT32 -> {
+                val buf = tensor.floatBuffer
+                requireBufferSize(name, buf.remaining(), count)
+                OnnxTensor.Float32(FloatArray(count).also(buf::get), shape)
+            }
+            OnnxElementType.INT64 -> {
+                val buf = tensor.longBuffer
+                requireBufferSize(name, buf.remaining(), count)
+                OnnxTensor.Int64(LongArray(count).also(buf::get), shape)
+            }
+            OnnxElementType.INT32 -> {
+                val buf = tensor.intBuffer
+                requireBufferSize(name, buf.remaining(), count)
+                OnnxTensor.Int32(IntArray(count).also(buf::get), shape)
+            }
             OnnxElementType.UINT8 -> OnnxTensor.UInt8(readBytes(name, tensor, count), shape)
             OnnxElementType.BOOL -> {
                 val bytes = readBytes(name, tensor, count)
@@ -234,51 +236,15 @@ internal class JvmOnnxSession(
         }
     }
 
-    private fun readFloats(name: String, tensor: OrtOnnxTensor, count: Int): FloatArray {
-        val buffer = tensor.floatBuffer
-        requireOnnx(buffer.remaining() == count) {
-            "Output tensor '$name' buffer size ${buffer.remaining()} != expected $count"
-        }
-        return if (buffer.hasArray() && buffer.arrayOffset() == 0 && buffer.array().size == count) {
-            buffer.array()
-        } else {
-            FloatArray(count).also { buffer.get(it) }
-        }
-    }
-
-    private fun readLongs(name: String, tensor: OrtOnnxTensor, count: Int): LongArray {
-        val buffer = tensor.longBuffer
-        requireOnnx(buffer.remaining() == count) {
-            "Output tensor '$name' buffer size ${buffer.remaining()} != expected $count"
-        }
-        return if (buffer.hasArray() && buffer.arrayOffset() == 0 && buffer.array().size == count) {
-            buffer.array()
-        } else {
-            LongArray(count).also { buffer.get(it) }
-        }
-    }
-
-    private fun readInts(name: String, tensor: OrtOnnxTensor, count: Int): IntArray {
-        val buffer = tensor.intBuffer
-        requireOnnx(buffer.remaining() == count) {
-            "Output tensor '$name' buffer size ${buffer.remaining()} != expected $count"
-        }
-        return if (buffer.hasArray() && buffer.arrayOffset() == 0 && buffer.array().size == count) {
-            buffer.array()
-        } else {
-            IntArray(count).also { buffer.get(it) }
-        }
-    }
-
     private fun readBytes(name: String, tensor: OrtOnnxTensor, count: Int): ByteArray {
-        val buffer = tensor.byteBuffer
-        requireOnnx(buffer.remaining() == count) {
-            "Output tensor '$name' buffer size ${buffer.remaining()} != expected $count"
-        }
-        return if (buffer.hasArray() && buffer.arrayOffset() == 0 && buffer.array().size == count) {
-            buffer.array()
-        } else {
-            ByteArray(count).also { buffer.get(it) }
+        val buf = tensor.byteBuffer
+        requireBufferSize(name, buf.remaining(), count)
+        return ByteArray(count).also(buf::get)
+    }
+
+    private fun requireBufferSize(name: String, remaining: Int, expected: Int) {
+        requireOnnx(remaining == expected) {
+            "Output tensor '$name' buffer size $remaining != expected $expected"
         }
     }
 
