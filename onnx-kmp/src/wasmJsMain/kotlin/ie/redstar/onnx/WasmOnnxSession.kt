@@ -6,14 +6,16 @@ import kotlin.js.JsAny
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 
 internal class WasmOnnxSession(
     private val worker: OnnxWorkerHandle,
     private val options: OnnxSessionOptions,
-) : SerializedOnnxSession() {
-    // Initialization precedes publication, then run and close share the session lock.
+) : OnnxSession {
+    private val mutex = Mutex()
+    private var closed = false
     private var pending: CompletableDeferred<JsAny?>? = null
     private var messageId = 0
     private var workerFailure: String? = null
@@ -30,49 +32,55 @@ internal class WasmOnnxSession(
                 if (error == null) {
                     pending?.complete(payload)
                 } else {
-                    pending?.completeExceptionally(OnnxInferenceException(error))
+                    pending?.completeExceptionally(OnnxException(error))
                 }
             },
             onError = { message ->
                 workerFailure = message
-                pending?.completeExceptionally(OnnxInferenceException(message))
+                pending?.completeExceptionally(OnnxException(message))
             },
         )
     }
 
-    suspend fun initialize(source: OnnxModelSource) {
-        val response = sendRequest { worker.postInit(it, source, options) }
-            ?: throw OnnxInferenceException("ONNX Web Worker returned empty initialization payload")
+    suspend fun initialize(
+        bytes: ByteArray? = null,
+        modelUrl: String? = null,
+        ortAssetBaseUrl: String? = null,
+    ) {
+        val response = sendRequest { worker.postInit(it, bytes, modelUrl, options, ortAssetBaseUrl) }
+            ?: throw OnnxException("ONNX Web Worker returned empty initialization payload")
         inputs = decodeMetadata(jsProp(response, "inputs"))
         outputs = decodeMetadata(jsProp(response, "outputs"))
     }
 
-    override suspend fun executeRun(
-        inputs: Map<String, FloatTensor>,
+    override suspend fun run(
+        inputs: Map<String, OnnxTensor>,
         outputNames: List<String>,
-    ): Map<String, FloatTensor> {
-        // Hold the session lock until the worker settles even if the caller cancels.
-        val payload = withContext(NonCancellable) {
-            sendRequest { worker.postRun(it, inputs, outputNames, options.maxOutputElements) }
-        } ?: throw OnnxInferenceException("ONNX Web Worker returned empty inference payload")
-        return decodeOutputs(payload)
+    ): Map<String, OnnxTensor> {
+        requireOnnx(outputNames.isNotEmpty()) { "At least one output tensor name is required" }
+        return mutex.withLock {
+            if (closed) throw OnnxException("ONNX session is closed")
+            // Hold the session lock until the worker settles even if the caller cancels.
+            val payload = withContext(NonCancellable) {
+                sendRequest { worker.postRun(it, inputs, outputNames) }
+            } ?: throw OnnxException("ONNX Web Worker returned empty inference payload")
+            decodeOutputs(payload)
+        }
     }
 
-    override suspend fun release() {
-        try {
-            if (workerFailure == null) {
-                withTimeoutOrNull(CLOSE_TIMEOUT_MS) { sendRequest(worker::postClose) }
-            }
-        } catch (_: OnnxException) {
-            // Terminate even when the close handshake fails.
-        } finally {
-            worker.terminate()
-        }
+    override fun close() {
+        if (closed) return
+        closed = true
+        val activePending = pending
+        pending = null
+        worker.terminate()
+        activePending?.completeExceptionally(OnnxException("ONNX session is closed"))
     }
 
     @Suppress("TooGenericExceptionCaught")
     private suspend fun sendRequest(dispatch: (Int) -> Unit): JsAny? {
-        requireInference(workerFailure == null) { workerFailure.orEmpty() }
+        requireOnnx(!closed) { "ONNX session is closed" }
+        requireOnnx(workerFailure == null) { workerFailure.orEmpty() }
         val reply = CompletableDeferred<JsAny?>()
         pending = reply
         try {
@@ -80,9 +88,9 @@ internal class WasmOnnxSession(
             return reply.await()
         } catch (error: Throwable) {
             if (error is OnnxException || error is CancellationException) throw error
-            throw OnnxInferenceException("Failed to post message to ONNX Web Worker", error)
+            throw OnnxException("Failed to post message to ONNX Web Worker", error)
         } finally {
-            pending = null
+            if (pending === reply) pending = null
         }
     }
 
@@ -104,26 +112,37 @@ internal class WasmOnnxSession(
         }
     }
 
-    private fun decodeOutputs(payload: JsAny): Map<String, FloatTensor> {
+    private fun decodeOutputs(payload: JsAny): Map<String, OnnxTensor> {
         val outputsArr = jsProp(payload, "outputs")
         val count = jsListLength(outputsArr)
-        val result = LinkedHashMap<String, FloatTensor>(count)
+        val result = LinkedHashMap<String, OnnxTensor>(count)
         for (i in 0 until count) {
             val item = jsListGet(outputsArr!!, i)
             val name = jsStringProp(item, "name")
+            val elemType = jsStringProp(item, "elementType")
             val shapeArr = jsProp(item, "shape")
             val rank = jsListLength(shapeArr)
             val shape = LongArray(rank) { d -> jsNumberAt(shapeArr!!, d).toLong() }
-            val expectedCount = validatedConcreteElementCount(name, shape, options.maxOutputElements)
+            val expectedCount = validatedConcreteElementCount(name, shape)
             val jsData = jsProp(item, "data")
-                ?: throw OnnxInferenceException("Missing data array for output '$name'")
-            val floats = WasmTypedArrayCopy.toKotlinFloatArray(jsData, expectedCount)
-            result[name] = FloatTensor(floats, shape)
+                ?: throw OnnxException("Missing data array for output '$name'")
+            result[name] = decodeOutputTensor(elemType, jsData, expectedCount, shape, name)
         }
         return result
     }
 
-    private companion object {
-        const val CLOSE_TIMEOUT_MS: Long = 2_000L
+    private fun decodeOutputTensor(
+        elemType: String,
+        jsData: JsAny,
+        expectedCount: Int,
+        shape: LongArray,
+        name: String,
+    ): OnnxTensor = when (elemType) {
+        "float32" -> OnnxTensor.Float32(WasmTypedArrayCopy.toKotlinFloatArray(jsData, expectedCount), shape)
+        "int64" -> OnnxTensor.Int64(WasmTypedArrayCopy.toKotlinLongArray(jsData, expectedCount), shape)
+        "int32" -> OnnxTensor.Int32(WasmTypedArrayCopy.toKotlinIntArray(jsData, expectedCount), shape)
+        "uint8" -> OnnxTensor.UInt8(WasmTypedArrayCopy.toKotlinByteArray(jsData, expectedCount), shape)
+        "bool" -> OnnxTensor.Bool(WasmTypedArrayCopy.toKotlinBooleanArray(jsData, expectedCount), shape)
+        else -> throw OnnxException("Unsupported output tensor type '$elemType' for '$name'")
     }
 }

@@ -11,6 +11,7 @@ plugins {
     alias(libs.plugins.kotlin.multiplatform)
     alias(libs.plugins.android.kotlin.multiplatform.library)
     alias(libs.plugins.detekt)
+    alias(libs.plugins.dokka)
     alias(libs.plugins.vanniktech.maven.publish)
 }
 
@@ -86,11 +87,15 @@ kotlin {
     }
 
     sourceSets {
-        val jvmCommonMain by creating {
+        val nativeAndJvmMain by creating {
             dependsOn(commonMain.get())
+        }
+        val jvmCommonMain by creating {
+            dependsOn(nativeAndJvmMain)
         }
         jvmMain.get().dependsOn(jvmCommonMain)
         androidMain.get().dependsOn(jvmCommonMain)
+        iosMain.get().dependsOn(nativeAndJvmMain)
 
         commonMain.dependencies {
             implementation(libs.kotlinx.coroutines.core)
@@ -149,7 +154,10 @@ val prepareTestOrtAssets = tasks.register<Sync>("prepareTestOrtAssets") {
     group = "verification"
     dependsOn(rootProject.tasks.named("kotlinWasmNpmInstall"))
     from(rootProject.layout.buildDirectory.dir("wasm/node_modules/onnxruntime-web/dist")) {
-        include("ort-wasm-simd-threaded.wasm", "ort-wasm-simd-threaded.mjs")
+        include(
+            "ort-wasm-simd-threaded*.wasm",
+            "ort-wasm-simd-threaded*.mjs",
+        )
     }
     into(layout.buildDirectory.dir("test-ort-assets/custom-ort"))
 }
@@ -234,14 +242,14 @@ mavenPublishing {
     }
     configure(
         KotlinMultiplatform(
-            javadocJar = JavadocJar.Empty(),
+            javadocJar = JavadocJar.Dokka("dokkaGeneratePublicationHtml"),
             sourcesJar = SourcesJar.Sources(),
         ),
     )
     pom {
         name.set("onnx-kmp")
         description.set(
-            "Kotlin Multiplatform tensor-only wrapper for official Microsoft ONNX Runtime $ortVersion " +
+            "Kotlin Multiplatform wrapper for official Microsoft ONNX Runtime $ortVersion " +
                 "(Android, JVM, iOS, Web/Wasm)",
         )
     }

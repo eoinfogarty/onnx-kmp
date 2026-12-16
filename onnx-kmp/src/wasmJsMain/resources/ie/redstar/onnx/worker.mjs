@@ -1,4 +1,4 @@
-import * as ort from "onnxruntime-web/wasm";
+import * as ort from "onnxruntime-web/webgpu";
 
 let session = null;
 
@@ -18,6 +18,22 @@ function mapMetadataList(list) {
   }));
 }
 
+function copyOutputData(type, rawData, name) {
+  switch (type) {
+    case "float32":
+      return new Float32Array(rawData);
+    case "int64":
+      return new BigInt64Array(rawData);
+    case "int32":
+      return new Int32Array(rawData);
+    case "uint8":
+    case "bool":
+      return new Uint8Array(rawData);
+    default:
+      throw new Error(`Unsupported output tensor type '${String(type)}' for '${name}'`);
+  }
+}
+
 async function handleInit(data) {
   ort.env.wasm.proxy = false;
   ort.env.wasm.numThreads = self.crossOriginIsolated ? data.intraOpNumThreads : 1;
@@ -35,7 +51,24 @@ async function handleInit(data) {
     modelBytes = new Uint8Array(await response.arrayBuffer());
   }
 
-  session = await ort.InferenceSession.create(modelBytes, { executionProviders: ["wasm"] });
+  const canTryWebGpu =
+    data.executionProvider === "auto" && typeof navigator !== "undefined" && "gpu" in navigator;
+  if (canTryWebGpu) {
+    try {
+      session = await ort.InferenceSession.create(modelBytes, {
+        executionProviders: ["webgpu", "wasm"],
+      });
+    } catch (_) {
+      session = await ort.InferenceSession.create(modelBytes, {
+        executionProviders: ["wasm"],
+      });
+    }
+  } else {
+    session = await ort.InferenceSession.create(modelBytes, {
+      executionProviders: ["wasm"],
+    });
+  }
+
   return {
     inputs: mapMetadataList(session.inputMetadata),
     outputs: mapMetadataList(session.outputMetadata),
@@ -46,12 +79,12 @@ async function handleRun(data) {
   if (!session) {
     throw new Error("ONNX session is closed");
   }
-  const { inputs, outputNames, maxOutputElements } = data;
+  const { inputs, outputNames } = data;
   const feeds = Object.create(null);
   let result = null;
   try {
     for (const entry of inputs) {
-      feeds[entry.name] = new ort.Tensor("float32", entry.data, entry.shape);
+      feeds[entry.name] = new ort.Tensor(entry.type, entry.data, entry.shape);
     }
 
     result = await session.run(feeds, outputNames);
@@ -62,20 +95,13 @@ async function handleRun(data) {
       if (!tensor) {
         throw new Error(`Missing output tensor '${name}'`);
       }
-      if (tensor.type !== "float32") {
-        throw new Error(`Expected float32 output tensor '${name}', got ${String(tensor.type)}`);
-      }
-      // Bound the copy here. Kotlin checks the shape and element count on receipt.
-      if (tensor.data.length > maxOutputElements) {
-        throw new Error(`Output tensor '${name}' exceeds maxOutputElements (${maxOutputElements})`);
-      }
       const dims = Array.from(tensor.dims);
-      if (dims.some(dim => !Number.isSafeInteger(dim) || dim < 0)) {
+      if (dims.some((dim) => !Number.isSafeInteger(dim) || dim < 0)) {
         throw new Error(`Invalid shape for output tensor '${name}'`);
       }
-      // Copy before disposing ORT output tensors so the transferred buffer is worker-owned.
-      const copy = new Float32Array(tensor.data);
-      outputs.push({ name, shape: dims, data: copy });
+      const rawData = await tensor.getData();
+      const copy = copyOutputData(tensor.type, rawData, name);
+      outputs.push({ name, elementType: tensor.type, shape: dims, data: copy });
       transfer.push(copy.buffer);
     }
     return { outputs, transfer };
@@ -95,10 +121,6 @@ self.onmessage = async (event) => {
     } else if (type === "run") {
       const { outputs, transfer } = await handleRun(data);
       self.postMessage({ id, outputs }, transfer);
-    } else if (type === "close") {
-      await session?.release();
-      session = null;
-      self.postMessage({ id });
     } else {
       self.postMessage({ id, error: `Unknown worker message type: ${String(type)}` });
     }

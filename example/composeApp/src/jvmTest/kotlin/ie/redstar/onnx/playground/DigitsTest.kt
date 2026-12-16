@@ -1,7 +1,8 @@
 package ie.redstar.onnx.playground
 
-import ie.redstar.onnx.OnnxModelSource
-import ie.redstar.onnx.OnnxRuntime
+import ie.redstar.onnx.OnnxExecutionProvider
+import ie.redstar.onnx.OnnxSession
+import ie.redstar.onnx.OnnxSessionOptions
 import ie.redstar.onnx.playground.resources.Res
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
@@ -11,9 +12,13 @@ import kotlin.test.assertTrue
 class DigitsTest {
     @Test
     fun samplesRunThroughBundledModel() = runBlocking {
-        val session = OnnxRuntime.openSession(OnnxModelSource.Bytes(Res.readBytes("files/mnist-12.onnx")))
-        try {
-            val actual = examples.map { stroke ->
+        val options = OnnxSessionOptions(executionProvider = OnnxExecutionProvider.AUTO)
+        OnnxSession.fromBytes(Res.readBytes("files/mnist-12.onnx"), options).use { session ->
+            val summary = session.describeInput()
+            assertTrue("28" in summary)
+            assertTrue("float32" in summary)
+
+            val actual = sampleDigits.map { stroke ->
                 val pixels = rasterize(listOf(stroke))
                 assertTrue(pixels.all { it in 0f..1f })
                 val prediction = session.predict(pixels)
@@ -21,8 +26,6 @@ class DigitsTest {
                 prediction.digit
             }
             assertEquals(listOf(3, 7, 2, 0), actual)
-        } finally {
-            session.close()
         }
     }
 

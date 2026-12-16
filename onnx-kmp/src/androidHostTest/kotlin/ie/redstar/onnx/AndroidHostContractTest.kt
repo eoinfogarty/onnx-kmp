@@ -11,8 +11,8 @@ class AndroidHostContractTest {
     fun hostJvmReportsUnavailableWithoutAndroidJni() = runTest {
         assertEquals("1.30.0", OnnxRuntime.runtimeVersion)
         assertFalse(OnnxRuntime.isAvailable)
-        assertFailsWith<OnnxUnavailableException> {
-            OnnxRuntime.openSession(OnnxModelSource.Bytes(loadFixtureBytes("linear_dynamic.onnx")))
+        assertFailsWith<OnnxException> {
+            OnnxSession.fromBytes(loadFixtureBytes("linear_dynamic.onnx"))
         }
     }
 }

@@ -10,16 +10,19 @@ internal interface OnnxWorkerHandle {
         onError: (String) -> Unit,
     )
 
-    fun postInit(id: Int, source: OnnxModelSource, options: OnnxSessionOptions)
+    fun postInit(
+        id: Int,
+        bytes: ByteArray?,
+        modelUrl: String?,
+        options: OnnxSessionOptions,
+        ortAssetBaseUrl: String?,
+    )
 
     fun postRun(
         id: Int,
-        inputs: Map<String, FloatTensor>,
+        inputs: Map<String, OnnxTensor>,
         outputNames: List<String>,
-        maxOutputElements: Int,
     )
-
-    fun postClose(id: Int)
 
     fun terminate()
 }
@@ -34,49 +37,54 @@ internal class BrowserOnnxWorkerHandle : OnnxWorkerHandle {
         installOnnxWorkerCallbacks(worker, onMessage, onError)
     }
 
-    override fun postInit(id: Int, source: OnnxModelSource, options: OnnxSessionOptions) {
+    override fun postInit(
+        id: Int,
+        bytes: ByteArray?,
+        modelUrl: String?,
+        options: OnnxSessionOptions,
+        ortAssetBaseUrl: String?,
+    ) {
         val base = browserBaseUrl()
-        val assetBase = options.webOrtAssetBaseUrl?.let { resolveBrowserUrl(it, base) }
+        val resolvedAssetBase = ortAssetBaseUrl?.let { resolveBrowserUrl(it, base) }
+        val resolvedModelUrl = modelUrl?.let { resolveBrowserUrl(it, base) }
         val threads = options.intraOpNumThreads ?: 1
-        when (source) {
-            is OnnxModelSource.Bytes ->
-                postWorkerInit(worker, id, WasmTypedArrayCopy.toJsUint8Array(source.bytes), null, threads, assetBase)
-            is OnnxModelSource.WebUrl ->
-                postWorkerInit(worker, id, null, resolveBrowserUrl(source.url, base), threads, assetBase)
-            is OnnxModelSource.FilePath ->
-                throw OnnxUnavailableException("OnnxModelSource.FilePath is not supported on Web")
-        }
+        val ep = if (options.executionProvider == OnnxExecutionProvider.AUTO) "auto" else "cpu"
+        val jsBytes = bytes?.let(WasmTypedArrayCopy::toJsUint8Array)
+        postWorkerInit(worker, id, jsBytes, resolvedModelUrl, threads, resolvedAssetBase, ep)
     }
 
     override fun postRun(
         id: Int,
-        inputs: Map<String, FloatTensor>,
+        inputs: Map<String, OnnxTensor>,
         outputNames: List<String>,
-        maxOutputElements: Int,
     ) {
         val jsInputs = newJsArray()
         val transfer = newJsArray()
         for ((name, tensor) in inputs) {
-            val jsFloatData = WasmTypedArrayCopy.toJsFloat32Array(tensor.values)
+            val (typeName, jsData) = encodeTensor(tensor)
             val jsShape = newJsArray()
             for (dim in tensor.shape) {
                 pushJsInt(jsShape, dim.toInt())
             }
-            pushJsInputSpec(jsInputs, transfer, name, jsFloatData, jsShape)
+            pushJsInputSpec(jsInputs, transfer, name, typeName, jsData, jsShape)
         }
         val jsOutputNames = newJsArray()
         for (name in outputNames) {
             pushJsString(jsOutputNames, name)
         }
-        postWorkerRun(worker, id, jsInputs, jsOutputNames, maxOutputElements, transfer)
-    }
-
-    override fun postClose(id: Int) {
-        postWorkerClose(worker, id)
+        postWorkerRun(worker, id, jsInputs, jsOutputNames, transfer)
     }
 
     override fun terminate() {
         terminateOnnxWorker(worker)
+    }
+
+    private fun encodeTensor(tensor: OnnxTensor): Pair<String, JsAny> = when (tensor) {
+        is OnnxTensor.Float32 -> "float32" to WasmTypedArrayCopy.toJsFloat32Array(tensor.values)
+        is OnnxTensor.Int64 -> "int64" to WasmTypedArrayCopy.toJsInt64Array(tensor.values)
+        is OnnxTensor.Int32 -> "int32" to WasmTypedArrayCopy.toJsInt32Array(tensor.values)
+        is OnnxTensor.UInt8 -> "uint8" to WasmTypedArrayCopy.toJsUint8Array(tensor.values)
+        is OnnxTensor.Bool -> "bool" to WasmTypedArrayCopy.toJsBoolUint8Array(tensor.values)
     }
 }
 
@@ -130,9 +138,9 @@ private external fun installOnnxWorkerCallbacks(
 
 @JsFun(
     """
-    (worker, id, bytes, modelUrl, intraOpNumThreads, webOrtAssetBaseUrl) => {
+    (worker, id, bytes, modelUrl, intraOpNumThreads, webOrtAssetBaseUrl, executionProvider) => {
       worker.postMessage(
-        { id, type: "init", bytes, modelUrl, intraOpNumThreads, webOrtAssetBaseUrl },
+        { id, type: "init", bytes, modelUrl, intraOpNumThreads, webOrtAssetBaseUrl, executionProvider },
         bytes ? [bytes.buffer] : []
       );
     }
@@ -145,12 +153,13 @@ private external fun postWorkerInit(
     modelUrl: String?,
     intraOpNumThreads: Int,
     webOrtAssetBaseUrl: String?,
+    executionProvider: String,
 )
 
 @JsFun(
     """
-    (worker, id, inputs, outputNames, maxOutputElements, transfer) => {
-      worker.postMessage({ id, type: "run", inputs, outputNames, maxOutputElements }, transfer);
+    (worker, id, inputs, outputNames, transfer) => {
+      worker.postMessage({ id, type: "run", inputs, outputNames }, transfer);
     }
     """,
 )
@@ -159,12 +168,8 @@ private external fun postWorkerRun(
     id: Int,
     inputs: JsAny,
     outputNames: JsAny,
-    maxOutputElements: Int,
     transfer: JsAny,
 )
-
-@JsFun("(worker, id) => { worker.postMessage({ id, type: 'close' }); }")
-private external fun postWorkerClose(worker: JsAny, id: Int)
 
 @JsFun(
     """
@@ -182,12 +187,19 @@ private external fun terminateOnnxWorker(worker: JsAny)
 
 @JsFun(
     """
-    (inputs, transfer, name, data, shape) => {
-      inputs.push({ name, data, shape });
+    (inputs, transfer, name, type, data, shape) => {
+      inputs.push({ name, type, data, shape });
       if (data && data.buffer) {
         transfer.push(data.buffer);
       }
     }
     """,
 )
-private external fun pushJsInputSpec(inputs: JsAny, transfer: JsAny, name: String, data: JsAny, shape: JsAny)
+private external fun pushJsInputSpec(
+    inputs: JsAny,
+    transfer: JsAny,
+    name: String,
+    type: String,
+    data: JsAny,
+    shape: JsAny,
+)

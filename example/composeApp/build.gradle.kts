@@ -8,11 +8,13 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+// Monorepo switch: external consumers only need `implementation("io.github.eoinfogarty:onnx-kmp:<version>")` in
+// `commonMain` without `publishedVersion` or `wasmRootPackageJson`.
 val publishedVersion = providers.gradleProperty("onnx.publishedVersion")
     .orElse(providers.gradleProperty("onnx.testPublished").flatMap { providers.gradleProperty("VERSION_NAME") })
     .orNull
 
-// Switching between the project and a Maven KLIB changes the generated Yarn workspace.
+// Switching between the local project and a Maven KLIB changes the generated Yarn workspace.
 rootProject.tasks.matching { it.name == "wasmRootPackageJson" }.configureEach {
     inputs.property("exampleVersion", publishedVersion ?: "local")
 }
@@ -65,6 +67,7 @@ kotlin {
             implementation(libs.kotlinx.coroutines.swing)
         }
         wasmJsMain {
+            // Only needed when consuming local `:onnx-kmp`; published Maven KLIBs already bundle the Web Worker assets.
             if (publishedVersion == null) {
                 resources.srcDir(project(":onnx-kmp").tasks.matching { it.name == "wasmJsProcessResources" })
             }

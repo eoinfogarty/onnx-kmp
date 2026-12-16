@@ -37,21 +37,26 @@ and [checks its SHA-256](../scripts/prepare_ios.sh) before extracting the iOS fr
 To use a local copy, pass `-Ponnx.iosArchivePath=/path/to/archive` with the pinned NuGet package or original `onnxruntime-c` pod zip.
 
 ```bash
-./gradlew detekt :onnx-kmp:jvmTest :example:composeApp:jvmTest
+./gradlew detekt apiCheck :onnx-kmp:dokkaGeneratePublicationHtml
+./gradlew :onnx-kmp:jvmTest :example:composeApp:jvmTest :example:cli:run
 ./gradlew :example:androidApp:assembleDebug :onnx-kmp:testAndroidHostTest :onnx-kmp:verifyAndroidPackaging
 ./gradlew :onnx-kmp:connectedAndroidDeviceTest
 ./gradlew :onnx-kmp:compileKotlinIosArm64 :onnx-kmp:iosSimulatorArm64Test :onnx-kmp:verifyIosPackaging
 ./gradlew :onnx-kmp:wasmJsBrowserTest :onnx-kmp:verifyWasmPackaging
 ```
 
-Test the published artifacts locally with the [standalone consumer](../example/consumer).
+Update the Binary Compatibility Validator baseline after intentional public API changes:
+
+```bash
+./gradlew :onnx-kmp:apiDump
+```
+
+Test the published artifacts locally against the playground:
 
 ```bash
 ./gradlew :onnx-kmp:publishAllPublicationsToSmokeRepoRepository
-./gradlew -Ponnx.testPublished :example:composeApp:stagePages
-./gradlew -p example/consumer -Ponnx.smokeRepo="$PWD/build/smoke-maven-repo" \
-  :jvmTest :compileAndroidMain :linkReleaseFrameworkIosArm64 :linkDebugFrameworkIosSimulatorArm64 \
-  :wasmJsBrowserTest :wasmJsBrowserDistribution
+./gradlew -Ponnx.testPublished :example:composeApp:stagePages \
+  :example:composeApp:linkReleaseFrameworkIosArm64 :example:composeApp:linkDebugFrameworkIosSimulatorArm64
 ```
 
 ## GitHub Pages

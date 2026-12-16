@@ -41,41 +41,101 @@ import ie.redstar.onnx.playground.theme.rule
 import kotlin.math.roundToInt
 
 @Composable
-internal fun Predictions(result: Prediction?, pixels: FloatArray, status: String) {
-    Column(Modifier.fillMaxWidth().background(Color.White, card).border(1.dp, rule, card).padding(24.dp)) {
+internal fun Predictions(
+    result: Prediction?,
+    pixels: FloatArray,
+    inputSummary: String,
+    status: String,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color.White, card)
+            .border(1.dp, rule, card)
+            .padding(24.dp),
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Prediction", fontWeight = FontWeight.SemiBold, fontSize = 21.sp, color = ink)
+            Text(
+                text = "Prediction",
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 21.sp,
+                color = ink,
+            )
             if (result != null) {
                 Spacer(Modifier.width(10.dp))
-                Box(Modifier.size(36.dp).background(accent, RoundedCornerShape(10.dp))
-                    .semantics { liveRegion = LiveRegionMode.Polite }, contentAlignment = Alignment.Center) {
-                    Text(result.digit.toString(), fontWeight = FontWeight.Bold, fontSize = 23.sp, color = Color.White)
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .background(accent, RoundedCornerShape(10.dp))
+                        .semantics { liveRegion = LiveRegionMode.Polite },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = result.digit.toString(),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 23.sp,
+                        color = Color.White,
+                    )
                 }
             }
             Spacer(Modifier.weight(1f))
             if (result != null) {
                 val tenths = (result.milliseconds * 10).roundToInt()
-                Text(if (tenths < 1) "<0.1 ms" else "${tenths / 10.0} ms", color = muted, fontSize = 13.sp)
+                Text(
+                    text = if (tenths < 1) "<0.1 ms" else "${tenths / 10.0} ms",
+                    color = muted,
+                    fontSize = 13.sp,
+                )
             }
         }
         Spacer(Modifier.height(10.dp))
         if (result == null) {
-            Text(status, color = muted, modifier = Modifier.padding(vertical = 12.dp))
+            Text(
+                text = status,
+                color = muted,
+                modifier = Modifier.padding(vertical = 12.dp),
+            )
         }
         for (digit in 0..9) {
             val score = result?.percentages?.get(digit) ?: 0f
             val best = result?.digit == digit
             val label = if (result == null) "—" else formatScore(score)
-            Row(Modifier.fillMaxWidth().heightIn(min = 30.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(digit.toString(), modifier = Modifier.width(28.dp), fontSize = 16.sp,
-                    color = if (best) accent else ink, fontWeight = if (best) FontWeight.Bold else FontWeight.Medium)
-                Box(Modifier.weight(1f).height(9.dp).background(page, CircleShape)) {
-                    Box(Modifier.fillMaxHeight().fillMaxWidth(score / 100f)
-                        .background(if (best) accent else Color(0xFFB5ACEF), CircleShape))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 30.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = digit.toString(),
+                    modifier = Modifier.width(28.dp),
+                    fontSize = 16.sp,
+                    color = if (best) accent else ink,
+                    fontWeight = if (best) FontWeight.Bold else FontWeight.Medium,
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(9.dp)
+                        .background(page, CircleShape),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(score / 100f)
+                            .background(if (best) accent else Color(0xFFB5ACEF), CircleShape),
+                    )
                 }
-                Box(Modifier.width(68.dp), contentAlignment = Alignment.CenterEnd) {
-                    Text(label, color = if (best) accent else muted, fontSize = 14.sp,
-                        fontWeight = if (best) FontWeight.Bold else FontWeight.Normal)
+                Box(
+                    modifier = Modifier.width(68.dp),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    Text(
+                        text = label,
+                        color = if (best) accent else muted,
+                        fontSize = 14.sp,
+                        fontWeight = if (best) FontWeight.Bold else FontWeight.Normal,
+                    )
                 }
             }
         }
@@ -83,17 +143,36 @@ internal fun Predictions(result: Prediction?, pixels: FloatArray, status: String
         HorizontalDivider(color = rule)
         Spacer(Modifier.height(16.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Canvas(Modifier.size(52.dp).clip(RoundedCornerShape(8.dp)).background(ink)) {
+            Canvas(
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(ink),
+            ) {
                 val step = size.width / 28
                 pixels.forEachIndexed { index, value ->
-                    if (value > 0) drawRect(Color.White.copy(alpha = value),
-                        Offset(index % 28 * step, index / 28 * step), Size(step, step))
+                    if (value > 0) {
+                        drawRect(
+                            color = Color.White.copy(alpha = value),
+                            topLeft = Offset(index % 28 * step, index / 28 * step),
+                            size = Size(step, step),
+                        )
+                    }
                 }
             }
             Spacer(Modifier.width(14.dp))
             Column {
-                Text("Model input", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = ink)
-                Text("28 × 28 pixels  ·  float32", fontSize = 13.sp, color = muted)
+                Text(
+                    text = "Model input",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = ink,
+                )
+                Text(
+                    text = inputSummary,
+                    fontSize = 13.sp,
+                    color = muted,
+                )
             }
         }
     }

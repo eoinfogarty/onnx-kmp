@@ -11,36 +11,60 @@ actual object OnnxRuntime {
         get() = isBrowserWasmOnnxAvailable()
 
     actual val runtimeVersion: String = ONNX_RUNTIME_VERSION
+}
 
-    actual suspend fun openSession(
-        source: OnnxModelSource,
-        options: OnnxSessionOptions,
-    ): OnnxSession {
-        if (!isAvailable) {
-            throw OnnxUnavailableException("Browser Web Worker or WebAssembly runtime is unavailable")
-        }
-        if (source is OnnxModelSource.FilePath) {
-            throw OnnxUnavailableException("OnnxModelSource.FilePath is not supported on Web")
-        }
-        val handle = BrowserOnnxWorkerHandle()
-        val session = WasmOnnxSession(handle, options)
-        return initializeSession(handle, session, source)
+internal actual suspend fun openSessionFromBytes(
+    bytes: ByteArray,
+    options: OnnxSessionOptions,
+): OnnxSession = openWebSession(
+    options = options,
+    bytes = bytes,
+    modelUrl = null,
+    ortAssetBaseUrl = null,
+)
+
+internal suspend fun openWebSessionFromBytes(
+    bytes: ByteArray,
+    options: OnnxSessionOptions,
+    ortAssetBaseUrl: String,
+): OnnxSession = openWebSession(
+    options = options,
+    bytes = bytes,
+    modelUrl = null,
+    ortAssetBaseUrl = ortAssetBaseUrl,
+)
+
+internal suspend fun openWebSessionFromUrl(
+    url: String,
+    options: OnnxSessionOptions,
+    ortAssetBaseUrl: String?,
+): OnnxSession = openWebSession(
+    options = options,
+    bytes = null,
+    modelUrl = url,
+    ortAssetBaseUrl = ortAssetBaseUrl,
+)
+
+@Suppress("TooGenericExceptionCaught")
+private suspend fun openWebSession(
+    options: OnnxSessionOptions,
+    bytes: ByteArray?,
+    modelUrl: String?,
+    ortAssetBaseUrl: String?,
+): OnnxSession {
+    requireOnnx(OnnxRuntime.isAvailable) {
+        "Browser Web Worker or WebAssembly runtime is unavailable"
     }
-
-    @Suppress("TooGenericExceptionCaught")
-    private suspend fun initializeSession(
-        handle: BrowserOnnxWorkerHandle,
-        session: WasmOnnxSession,
-        source: OnnxModelSource,
-    ): OnnxSession = try {
-        session.initialize(source)
+    val session = WasmOnnxSession(BrowserOnnxWorkerHandle(), options)
+    return try {
+        session.initialize(bytes = bytes, modelUrl = modelUrl, ortAssetBaseUrl = ortAssetBaseUrl)
         session
     } catch (error: CancellationException) {
-        handle.terminate()
+        session.close()
         throw error
     } catch (error: Throwable) {
-        handle.terminate()
-        if (error is OnnxException) throw error
-        throw OnnxInferenceException("Failed to initialize ONNX Web Worker: ${error.message}", error)
+        session.close()
+        throw (error as? OnnxException)
+            ?: OnnxException("Failed to initialize ONNX Web Worker: ${error.message}", error)
     }
 }

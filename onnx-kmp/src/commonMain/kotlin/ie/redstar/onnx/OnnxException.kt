@@ -1,22 +1,14 @@
 package ie.redstar.onnx
 
-/** Base exception for ONNX Runtime initialization, session lifecycle, and inference failures. */
-open class OnnxException(message: String, cause: Throwable? = null) : Exception(message, cause)
+/** Exception thrown when ONNX Runtime initialization, session loading, or inference fails. */
+class OnnxException(
+    message: String,
+    cause: Throwable? = null,
+) : RuntimeException(message, cause)
 
-/** Thrown when ONNX Runtime or the requested [OnnxModelSource] kind is unavailable on the current platform. */
-class OnnxUnavailableException(message: String, cause: Throwable? = null) : OnnxException(message, cause)
-
-/** Thrown when attempting to run inference on a closed [OnnxSession]. */
-class OnnxSessionClosedException(
-    message: String = "ONNX session is closed",
-) : OnnxException(message)
-
-/** Thrown when model loading, tensor binding, or session execution fails. */
-class OnnxInferenceException(message: String, cause: Throwable? = null) : OnnxException(message)
-
-internal inline fun requireInference(condition: Boolean, lazyMessage: () -> String) {
-    if (!condition) throw OnnxInferenceException(lazyMessage())
+internal inline fun requireOnnx(condition: Boolean, lazyMessage: () -> String) {
+    if (!condition) throw OnnxException(lazyMessage())
 }
 
-internal inline fun <T : Any> requireInferenceNotNull(value: T?, lazyMessage: () -> String): T =
-    value ?: throw OnnxInferenceException(lazyMessage())
+internal inline fun <T : Any> requireOnnxNotNull(value: T?, lazyMessage: () -> String): T =
+    value ?: throw OnnxException(lazyMessage())

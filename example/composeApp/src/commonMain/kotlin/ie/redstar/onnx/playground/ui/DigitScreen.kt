@@ -38,13 +38,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import ie.redstar.onnx.OnnxModelSource
+import ie.redstar.onnx.OnnxException
+import ie.redstar.onnx.OnnxExecutionProvider
 import ie.redstar.onnx.OnnxRuntime
+import ie.redstar.onnx.OnnxSession
+import ie.redstar.onnx.OnnxSessionOptions
 import ie.redstar.onnx.playground.Prediction
-import ie.redstar.onnx.playground.examples
+import ie.redstar.onnx.playground.describeInput
 import ie.redstar.onnx.playground.predict
 import ie.redstar.onnx.playground.rasterize
 import ie.redstar.onnx.playground.resources.Res
+import ie.redstar.onnx.playground.sampleDigits
 import ie.redstar.onnx.playground.theme.accent
 import ie.redstar.onnx.playground.theme.ink
 import ie.redstar.onnx.playground.theme.muted
@@ -54,15 +58,16 @@ import ie.redstar.onnx.playground.ui.component.Predictions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.conflate
 
-// Both resource loading and native inference can fail. Keep the retry action available for either.
+// Both Compose resource loading and ONNX session execution can fail; keep Retry available for either.
 @Suppress("TooGenericExceptionCaught")
 @Composable
 internal fun DigitScreen() {
-    var sample by remember { mutableIntStateOf(0) }
+    var sampleIndex by remember { mutableIntStateOf(0) }
     var showingSample by remember { mutableStateOf(true) }
-    var strokes by remember { mutableStateOf(listOf(examples.first())) }
+    var strokes by remember { mutableStateOf(listOf(sampleDigits.first())) }
     val pixels = remember(strokes) { rasterize(strokes) }
     var result by remember { mutableStateOf<Prediction?>(null) }
+    var inputSummary by remember { mutableStateOf("28 × 28  ·  float32") }
     var status by remember { mutableStateOf("Loading model…") }
     var failed by remember { mutableStateOf(false) }
     var attempt by remember { mutableIntStateOf(0) }
@@ -73,95 +78,170 @@ internal fun DigitScreen() {
         status = "Loading model…"
         try {
             val model = Res.readBytes("files/mnist-12.onnx")
-            val session = OnnxRuntime.openSession(OnnxModelSource.Bytes(model))
-            try {
+            val options = OnnxSessionOptions(executionProvider = OnnxExecutionProvider.AUTO)
+            OnnxSession.fromBytes(model, options).use { session ->
+                inputSummary = session.describeInput()
                 status = "Running locally"
                 snapshotFlow { currentPixels }.conflate().collect { input ->
                     val prediction = if (input.any { it > 0 }) session.predict(input) else null
                     if (input === currentPixels) result = prediction
                 }
-            } finally {
-                session.close()
             }
         } catch (error: CancellationException) {
             throw error
+        } catch (error: OnnxException) {
+            result = null
+            failed = true
+            status = "Model unavailable"
+            println("ONNX inference failed: $error")
         } catch (error: Exception) {
             result = null
             failed = true
             status = "Model unavailable"
-            println("MNIST inference failed: $error")
+            println("Failed to load model asset: $error")
         }
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(page).safeDrawingPadding()) {
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(page)
+            .safeDrawingPadding(),
+    ) {
         val wide = maxWidth >= 740.dp
-        val pad = if (wide) 32.dp else 16.dp
+        val horizontalPadding = if (wide) 32.dp else 16.dp
         Column(
-            Modifier.align(Alignment.TopCenter).widthIn(max = 920.dp).fillMaxWidth()
-                .verticalScroll(rememberScrollState()).padding(horizontal = pad, vertical = 18.dp),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .widthIn(max = 920.dp)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = horizontalPadding, vertical = 18.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Logo()
-                Spacer(Modifier.width(10.dp))
-                Text("onnx-kmp", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = ink)
-                Spacer(Modifier.weight(1f))
-                if (failed) {
-                    TextButton(onClick = { attempt++ }) { Text("Retry loading") }
-                } else {
-                    val dot = if (status.startsWith("Loading")) muted else Color(0xFF168663)
-                    Box(Modifier.size(8.dp).background(dot, CircleShape))
-                    Spacer(Modifier.width(8.dp))
-                    Text(status, fontSize = 13.sp, color = muted)
-                }
-            }
+            PlaygroundHeader(
+                status = status,
+                failed = failed,
+                onRetry = { attempt++ },
+            )
             Spacer(Modifier.height(if (wide) 32.dp else 12.dp))
-            Text("Draw a digit", fontSize = if (wide) 38.sp else 30.sp, fontWeight = FontWeight.Bold,
-                letterSpacing = (-1).sp, color = ink)
+            Text(
+                text = "Draw a digit",
+                fontSize = if (wide) 38.sp else 30.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-1).sp,
+                color = ink,
+            )
             Spacer(Modifier.height(6.dp))
-            Text("Write 0–9 in the box. Lift to predict.", color = muted, fontSize = 16.sp)
+            Text(
+                text = "Write 0–9 in the box. Lift to predict.",
+                color = muted,
+                fontSize = 16.sp,
+            )
             Spacer(Modifier.height(22.dp))
+
             val drawing: @Composable () -> Unit = {
                 DrawingPad(
-                    strokes, showingSample,
-                    onStroke = {
-                        strokes = if (showingSample) listOf(it) else strokes + listOf(it)
+                    strokes = strokes,
+                    showingSample = showingSample,
+                    onStroke = { stroke ->
+                        strokes = if (showingSample) listOf(stroke) else strokes + listOf(stroke)
                         showingSample = false
                     },
-                    onUndo = { strokes = strokes.dropLast(1); showingSample = false },
-                    onClear = { strokes = emptyList(); showingSample = false; result = null },
+                    onUndo = {
+                        strokes = strokes.dropLast(1)
+                        showingSample = false
+                    },
+                    onClear = {
+                        strokes = emptyList()
+                        showingSample = false
+                        result = null
+                    },
                     onExample = {
-                        sample = (sample + 1) % examples.size
-                        strokes = listOf(examples[sample])
+                        sampleIndex = (sampleIndex + 1) % sampleDigits.size
+                        strokes = listOf(sampleDigits[sampleIndex])
                         showingSample = true
                     },
                 )
             }
             val predictions: @Composable () -> Unit = {
-                Predictions(result, pixels, if (strokes.isEmpty()) "Waiting for a digit" else status)
+                Predictions(
+                    result = result,
+                    pixels = pixels,
+                    inputSummary = inputSummary,
+                    status = if (strokes.isEmpty()) "Waiting for a digit" else status,
+                )
             }
+
             if (wide) {
                 Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                     Box(Modifier.weight(1f)) { drawing() }
                     Box(Modifier.weight(1f)) { predictions() }
                 }
             } else {
-                Box(Modifier.widthIn(max = 408.dp).fillMaxWidth().align(Alignment.CenterHorizontally)) { drawing() }
+                Box(
+                    modifier = Modifier
+                        .widthIn(max = 408.dp)
+                        .fillMaxWidth()
+                        .align(Alignment.CenterHorizontally),
+                ) {
+                    drawing()
+                }
                 Spacer(Modifier.height(16.dp))
                 predictions()
             }
+
             Spacer(Modifier.height(20.dp))
-            Text("MNIST  ·  ONNX Runtime ${OnnxRuntime.runtimeVersion}  ·  Compose Multiplatform",
-                color = muted, fontSize = 12.sp)
+            Text(
+                text = "MNIST  ·  ONNX Runtime ${OnnxRuntime.runtimeVersion}  ·  Compose Multiplatform",
+                color = muted,
+                fontSize = 12.sp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlaygroundHeader(
+    status: String,
+    failed: Boolean,
+    onRetry: () -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Logo()
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = "onnx-kmp",
+            fontSize = 19.sp,
+            fontWeight = FontWeight.Bold,
+            color = ink,
+        )
+        Spacer(Modifier.weight(1f))
+        if (failed) {
+            TextButton(onClick = onRetry) { Text("Retry loading") }
+        } else {
+            val dotColor = if (status.startsWith("Loading")) muted else Color(0xFF168663)
+            Box(Modifier.size(8.dp).background(dotColor, CircleShape))
+            Spacer(Modifier.width(8.dp))
+            Text(status, fontSize = 13.sp, color = muted)
         }
     }
 }
 
 @Composable
 private fun Logo() {
-    Canvas(Modifier.size(34.dp).background(accent, RoundedCornerShape(10.dp))) {
-        for (x in 1..3) for (y in 1..3) {
-            drawCircle(Color.White.copy(alpha = if (x + y == 4 || x == 2) 1f else 0.45f),
-                size.width * 0.064f, Offset(size.width * x / 4, size.height * y / 4))
+    Canvas(
+        modifier = Modifier
+            .size(34.dp)
+            .background(accent, RoundedCornerShape(10.dp)),
+    ) {
+        for (x in 1..3) {
+            for (y in 1..3) {
+                drawCircle(
+                    color = Color.White.copy(alpha = if (x + y == 4 || x == 2) 1f else 0.45f),
+                    radius = size.width * 0.064f,
+                    center = Offset(size.width * x / 4, size.height * y / 4),
+                )
+            }
         }
     }
 }

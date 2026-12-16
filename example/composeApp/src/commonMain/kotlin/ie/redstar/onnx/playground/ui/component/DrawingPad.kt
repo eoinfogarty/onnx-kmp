@@ -56,9 +56,18 @@ internal fun DrawingPad(
     var active by remember { mutableStateOf<Stroke>(emptyList()) }
     val commit by rememberUpdatedState(onStroke)
     Column {
-        Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(card).background(Color.White).border(1.dp, rule, card)) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(card)
+                .background(Color.White)
+                .border(1.dp, rule, card),
+        ) {
             Canvas(
-                Modifier.fillMaxSize().semantics { contentDescription = "Drawing area for one digit" }
+                modifier = Modifier
+                    .fillMaxSize()
+                    .semantics { contentDescription = "Drawing area for one digit" }
                     .pointerInput(Unit) {
                         awaitEachGesture {
                             val down = awaitFirstDown()
@@ -82,28 +91,50 @@ internal fun DrawingPad(
                     },
             ) {
                 val side = size.width
-                for (x in 1..19) for (y in 1..19) {
-                    drawCircle(Color(0xFFDCDEEB), 1.15.dp.toPx(), Offset(side * x / 20, side * y / 20))
+                for (x in 1..19) {
+                    for (y in 1..19) {
+                        drawCircle(
+                            color = Color(0xFFDCDEEB),
+                            radius = 1.15.dp.toPx(),
+                            center = Offset(side * x / 20, side * y / 20),
+                        )
+                    }
                 }
-                if (!showingSample || active.isEmpty()) strokes.forEach { paint(it) }
+                if (!showingSample || active.isEmpty()) {
+                    strokes.forEach { paint(it) }
+                }
                 paint(active)
             }
             if (showingSample && active.isEmpty()) {
-                Text("Example", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Medium,
-                    modifier = Modifier.padding(14.dp).background(Color(0xFFF0EDFF), CircleShape)
-                        .padding(horizontal = 12.dp, vertical = 5.dp))
+                Text(
+                    text = "Example",
+                    color = accent,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .padding(14.dp)
+                        .background(Color(0xFFF0EDFF), CircleShape)
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                )
             }
         }
         Spacer(Modifier.height(10.dp))
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             TextButton(onClick = onUndo, enabled = strokes.isNotEmpty()) { Text("Undo") }
             TextButton(onClick = onClear, enabled = strokes.isNotEmpty()) { Text("Clear") }
             Spacer(Modifier.weight(1f))
-            Button(onClick = onExample, shape = RoundedCornerShape(12.dp)) { Text("Try example") }
+            Button(
+                onClick = onExample,
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Text("Try example")
+            }
         }
     }
 }
-
 
 private fun DrawScope.paint(stroke: Stroke) {
     if (stroke.isEmpty()) return

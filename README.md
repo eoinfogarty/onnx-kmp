@@ -1,7 +1,7 @@
 # onnx-kmp
 
 Run ONNX models from Kotlin Multiplatform with Microsoft ONNX Runtime 1.30.0.
-Inference accepts and returns dense, row-major `float32` tensors. You can inspect other element types in model metadata.
+Supports `Float32`, `Int64`, `Int32`, `UInt8`, and `Bool` tensors across Android, Desktop JVM, iOS, and Web (`wasmJs`), plus full element-type metadata inspection.
 
 Add the dependency to `commonMain`.
 
@@ -9,12 +9,12 @@ Add the dependency to `commonMain`.
 implementation("io.github.eoinfogarty:onnx-kmp:0.1.0")
 ```
 
-| Target | Runtime | Model sources |
-| --- | --- | --- |
-| Android API 26+ | `onnxruntime-android` with consumer keep rules | `Bytes`, `FilePath` |
-| JVM 17+ on macOS, Linux and Windows | `onnxruntime` via JNI | `Bytes`, `FilePath` |
-| iOS 15.1+ on arm64 devices and simulators | Static ONNX Runtime with a C bridge | `Bytes`, `FilePath` |
-| Browser (`wasmJs`) | `onnxruntime-web` in a dedicated Web Worker | `Bytes`, `WebUrl` |
+| Target | Runtime | Session factories | `AUTO` accelerator |
+| --- | --- | --- | --- |
+| Android API 26+ | `onnxruntime-android` with consumer keep rules | `fromBytes`, `fromPath` | XNNPACK → CPU |
+| JVM 17+ (macOS, Linux, Windows) | `onnxruntime` via JNI | `fromBytes`, `fromPath` | CPU |
+| iOS 15.1+ (arm64 device & simulator) | Static ONNX Runtime with C bridge | `fromBytes`, `fromPath` | CoreML → CPU |
+| Browser (`wasmJs`) | `onnxruntime-web` in a dedicated Web Worker | `fromBytes`, `fromUrl` | WebGPU → WASM |
 
 ## [Try the digit playground](https://eoinfogarty.github.io/onnx-kmp/)
 
@@ -33,31 +33,26 @@ See the [development guide](docs/development.md) to run the playground locally o
 ## Usage
 
 ```kotlin
-import ie.redstar.onnx.FloatTensor
-import ie.redstar.onnx.OnnxModelSource
-import ie.redstar.onnx.OnnxRuntime
+import ie.redstar.onnx.OnnxSession
+import ie.redstar.onnx.OnnxTensor
 
-suspend fun runInference(modelBytes: ByteArray): FloatTensor {
-    val session = OnnxRuntime.openSession(OnnxModelSource.Bytes(modelBytes))
-    try {
-        val input = FloatTensor(
+suspend fun runInference(modelBytes: ByteArray): OnnxTensor.Float32 {
+    return OnnxSession.fromBytes(modelBytes).use { session ->
+        val input = OnnxTensor.Float32(
             values = floatArrayOf(2f, 3f, 4f),
             shape = longArrayOf(1L, 3L),
         )
-        return session.runSingle(input)
-    } finally {
-        session.close()
+        session.runSingle(input) as OnnxTensor.Float32
     }
 }
 ```
 
-Reuse a session for repeated inference. Calls to `run` and `close` on the same session are serialized.
-For named inputs or a subset of outputs, use `session.run(inputs, outputNames)`.
-A dimension of `-1` in `session.inputs` or `session.outputs` is dynamic. Supply concrete dimensions in each `FloatTensor`.
-
-On the web, set `OnnxSessionOptions(webOrtAssetBaseUrl = "assets/ort/")` if you serve the runtime assets yourself.
-The worker uses one thread unless the page is cross-origin isolated and you request more with `intraOpNumThreads`.
-`interOpNumThreads` applies only on Android, JVM and iOS.
+- Reuse an `OnnxSession` for repeated inference and call `close()` (or `.use { }`) when done. Calls to `run` on the same session are serialized.
+- Use `OnnxSession.fromPath(path, options)` on Android/JVM/iOS and `OnnxSession.fromUrl(url, options, ortAssetBaseUrl)` on Web.
+- For named inputs or a subset of outputs, use `session.run(inputs, outputNames)`.
+- A dimension of `-1` in `session.inputs` or `session.outputs` is dynamic. Supply concrete dimensions in each `OnnxTensor`.
+- Pass `OnnxSessionOptions(executionProvider = OnnxExecutionProvider.AUTO)` to opt into platform hardware acceleration (falling back to CPU/WASM if unavailable).
+- On the web, pass `ortAssetBaseUrl = "assets/ort/"` to `fromUrl` / `fromBytes` if you serve the `onnxruntime-web` `.wasm` assets yourself. The worker uses one thread unless the page is cross-origin isolated and you request more with `intraOpNumThreads`. `interOpNumThreads` applies only on Android, JVM and iOS.
 
 ## License & Third-Party Notices
 

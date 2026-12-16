@@ -1,18 +1,12 @@
 package ie.redstar.onnx
 
-import kotlin.coroutines.CoroutineContext
-import kotlin.coroutines.EmptyCoroutineContext
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
-
 /**
  * Serialized, resource-owning ONNX inference session.
  *
- * Calls to [run] and [close] are serialized per session so callers may share one session across coroutines.
+ * Calls to [run] are serialized per session so callers may share one session across coroutines.
+ * Close the session when it is no longer needed (for example with [use]).
  */
-interface OnnxSession {
+interface OnnxSession : AutoCloseable {
     /** Input tensor descriptors declared by the model. */
     val inputs: List<OnnxTensorInfo>
 
@@ -21,60 +15,39 @@ interface OnnxSession {
 
     /** Runs inference for the supplied named [inputs] and returns the requested [outputNames]. */
     suspend fun run(
-        inputs: Map<String, FloatTensor>,
+        inputs: Map<String, OnnxTensor>,
         outputNames: List<String> = outputs.map { it.name },
-    ): Map<String, FloatTensor>
+    ): Map<String, OnnxTensor>
 
     /** Convenience wrapper for single-input / single-output models. */
     suspend fun runSingle(
-        input: FloatTensor,
+        input: OnnxTensor,
         inputName: String = inputs.firstOrNull()?.name
-            ?: throw OnnxInferenceException("Model exposes no input tensors"),
+            ?: throw OnnxException("Model exposes no input tensors"),
         outputName: String = outputs.firstOrNull()?.name
-            ?: throw OnnxInferenceException("Model exposes no output tensors"),
-    ): FloatTensor {
+            ?: throw OnnxException("Model exposes no output tensors"),
+    ): OnnxTensor {
         val result = run(mapOf(inputName to input), listOf(outputName))
         return result[outputName]
-            ?: throw OnnxInferenceException("Missing output tensor '$outputName'")
+            ?: throw OnnxException("Missing output tensor '$outputName'")
     }
 
-    /** Releases native or worker session resources. Safe to call multiple times. */
-    suspend fun close()
-}
+    /** Releases native or Web Worker resources. Safe to call multiple times. */
+    override fun close()
 
-internal abstract class SerializedOnnxSession(
-    private val context: CoroutineContext = EmptyCoroutineContext,
-) : OnnxSession {
-    private val mutex = Mutex()
-    private var closed = false
-
-    final override suspend fun run(
-        inputs: Map<String, FloatTensor>,
-        outputNames: List<String>,
-    ): Map<String, FloatTensor> {
-        requireInference(outputNames.isNotEmpty()) { "At least one output tensor name is required" }
-        return withContext(context) {
-            mutex.withLock {
-                if (closed) throw OnnxSessionClosedException()
-                executeRun(inputs, outputNames)
-            }
+    companion object {
+        /** Opens an [OnnxSession] from raw in-memory ONNX model [bytes]. */
+        suspend fun fromBytes(
+            bytes: ByteArray,
+            options: OnnxSessionOptions = OnnxSessionOptions(),
+        ): OnnxSession {
+            require(bytes.isNotEmpty()) { "Model byte array must not be empty" }
+            return openSessionFromBytes(bytes, options)
         }
     }
-
-    final override suspend fun close() {
-        withContext(context + NonCancellable) {
-            mutex.withLock {
-                if (closed) return@withLock
-                closed = true
-                release()
-            }
-        }
-    }
-
-    protected abstract suspend fun executeRun(
-        inputs: Map<String, FloatTensor>,
-        outputNames: List<String>,
-    ): Map<String, FloatTensor>
-
-    protected abstract suspend fun release()
 }
+
+internal expect suspend fun openSessionFromBytes(
+    bytes: ByteArray,
+    options: OnnxSessionOptions,
+): OnnxSession
