@@ -1,0 +1,154 @@
+public final class ie/redstar/onnx/OnnxElementType : java/lang/Enum {
+	public static final field BOOL Lie/redstar/onnx/OnnxElementType;
+	public static final field FLOAT16 Lie/redstar/onnx/OnnxElementType;
+	public static final field FLOAT32 Lie/redstar/onnx/OnnxElementType;
+	public static final field FLOAT64 Lie/redstar/onnx/OnnxElementType;
+	public static final field INT16 Lie/redstar/onnx/OnnxElementType;
+	public static final field INT32 Lie/redstar/onnx/OnnxElementType;
+	public static final field INT64 Lie/redstar/onnx/OnnxElementType;
+	public static final field INT8 Lie/redstar/onnx/OnnxElementType;
+	public static final field STRING Lie/redstar/onnx/OnnxElementType;
+	public static final field UINT16 Lie/redstar/onnx/OnnxElementType;
+	public static final field UINT32 Lie/redstar/onnx/OnnxElementType;
+	public static final field UINT64 Lie/redstar/onnx/OnnxElementType;
+	public static final field UINT8 Lie/redstar/onnx/OnnxElementType;
+	public static final field UNKNOWN Lie/redstar/onnx/OnnxElementType;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lie/redstar/onnx/OnnxElementType;
+	public static fun values ()[Lie/redstar/onnx/OnnxElementType;
+}
+
+public final class ie/redstar/onnx/OnnxException : java/lang/RuntimeException {
+	public fun <init> (Ljava/lang/String;Ljava/lang/Throwable;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/Throwable;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+}
+
+public final class ie/redstar/onnx/OnnxExecutionProvider : java/lang/Enum {
+	public static final field AUTO Lie/redstar/onnx/OnnxExecutionProvider;
+	public static final field CPU Lie/redstar/onnx/OnnxExecutionProvider;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lie/redstar/onnx/OnnxExecutionProvider;
+	public static fun values ()[Lie/redstar/onnx/OnnxExecutionProvider;
+}
+
+public final class ie/redstar/onnx/OnnxRuntime {
+	public static final field INSTANCE Lie/redstar/onnx/OnnxRuntime;
+	public final fun getRuntimeVersion ()Ljava/lang/String;
+	public final fun isAvailable ()Z
+}
+
+public abstract interface class ie/redstar/onnx/OnnxSession : java/lang/AutoCloseable {
+	public static final field Companion Lie/redstar/onnx/OnnxSession$Companion;
+	public abstract fun close ()V
+	public abstract fun getInputs ()Ljava/util/List;
+	public abstract fun getOutputs ()Ljava/util/List;
+	public abstract fun run (Ljava/util/Map;Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun run$default (Lie/redstar/onnx/OnnxSession;Ljava/util/Map;Ljava/util/List;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public fun runSingle (Lie/redstar/onnx/OnnxTensor;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun runSingle$default (Lie/redstar/onnx/OnnxSession;Lie/redstar/onnx/OnnxTensor;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+}
+
+public final class ie/redstar/onnx/OnnxSession$Companion {
+	public final fun fromBytes ([BLie/redstar/onnx/OnnxSessionOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun fromBytes$default (Lie/redstar/onnx/OnnxSession$Companion;[BLie/redstar/onnx/OnnxSessionOptions;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+}
+
+public final class ie/redstar/onnx/OnnxSession$DefaultImpls {
+	public static synthetic fun run$default (Lie/redstar/onnx/OnnxSession;Ljava/util/Map;Ljava/util/List;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public static fun runSingle (Lie/redstar/onnx/OnnxSession;Lie/redstar/onnx/OnnxTensor;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun runSingle$default (Lie/redstar/onnx/OnnxSession;Lie/redstar/onnx/OnnxTensor;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+}
+
+public final class ie/redstar/onnx/OnnxSessionFactoriesKt {
+	public static final fun fromPath (Lie/redstar/onnx/OnnxSession$Companion;Ljava/lang/String;Lie/redstar/onnx/OnnxSessionOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun fromPath$default (Lie/redstar/onnx/OnnxSession$Companion;Ljava/lang/String;Lie/redstar/onnx/OnnxSessionOptions;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+}
+
+public final class ie/redstar/onnx/OnnxSessionOptions {
+	public fun <init> ()V
+	public fun <init> (Ljava/lang/Integer;Ljava/lang/Integer;Lie/redstar/onnx/OnnxExecutionProvider;)V
+	public synthetic fun <init> (Ljava/lang/Integer;Ljava/lang/Integer;Lie/redstar/onnx/OnnxExecutionProvider;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/Integer;
+	public final fun component2 ()Ljava/lang/Integer;
+	public final fun component3 ()Lie/redstar/onnx/OnnxExecutionProvider;
+	public final fun copy (Ljava/lang/Integer;Ljava/lang/Integer;Lie/redstar/onnx/OnnxExecutionProvider;)Lie/redstar/onnx/OnnxSessionOptions;
+	public static synthetic fun copy$default (Lie/redstar/onnx/OnnxSessionOptions;Ljava/lang/Integer;Ljava/lang/Integer;Lie/redstar/onnx/OnnxExecutionProvider;ILjava/lang/Object;)Lie/redstar/onnx/OnnxSessionOptions;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getExecutionProvider ()Lie/redstar/onnx/OnnxExecutionProvider;
+	public final fun getInterOpNumThreads ()Ljava/lang/Integer;
+	public final fun getIntraOpNumThreads ()Ljava/lang/Integer;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public abstract interface class ie/redstar/onnx/OnnxTensor {
+	public abstract fun getElementCount ()I
+	public abstract fun getElementType ()Lie/redstar/onnx/OnnxElementType;
+	public abstract fun getShape ()[J
+}
+
+public final class ie/redstar/onnx/OnnxTensor$Bool : ie/redstar/onnx/OnnxTensor {
+	public fun <init> ([Z[J)V
+	public fun equals (Ljava/lang/Object;)Z
+	public fun getElementCount ()I
+	public fun getElementType ()Lie/redstar/onnx/OnnxElementType;
+	public fun getShape ()[J
+	public final fun getValues ()[Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class ie/redstar/onnx/OnnxTensor$Float32 : ie/redstar/onnx/OnnxTensor {
+	public fun <init> ([F[J)V
+	public fun equals (Ljava/lang/Object;)Z
+	public fun getElementCount ()I
+	public fun getElementType ()Lie/redstar/onnx/OnnxElementType;
+	public fun getShape ()[J
+	public final fun getValues ()[F
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class ie/redstar/onnx/OnnxTensor$Int32 : ie/redstar/onnx/OnnxTensor {
+	public fun <init> ([I[J)V
+	public fun equals (Ljava/lang/Object;)Z
+	public fun getElementCount ()I
+	public fun getElementType ()Lie/redstar/onnx/OnnxElementType;
+	public fun getShape ()[J
+	public final fun getValues ()[I
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class ie/redstar/onnx/OnnxTensor$Int64 : ie/redstar/onnx/OnnxTensor {
+	public fun <init> ([J[J)V
+	public fun equals (Ljava/lang/Object;)Z
+	public fun getElementCount ()I
+	public fun getElementType ()Lie/redstar/onnx/OnnxElementType;
+	public fun getShape ()[J
+	public final fun getValues ()[J
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class ie/redstar/onnx/OnnxTensor$UInt8 : ie/redstar/onnx/OnnxTensor {
+	public fun <init> ([B[J)V
+	public fun equals (Ljava/lang/Object;)Z
+	public fun getElementCount ()I
+	public fun getElementType ()Lie/redstar/onnx/OnnxElementType;
+	public fun getShape ()[J
+	public final fun getValues ()[B
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class ie/redstar/onnx/OnnxTensorInfo {
+	public fun <init> (Ljava/lang/String;Lie/redstar/onnx/OnnxElementType;[J)V
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getElementType ()Lie/redstar/onnx/OnnxElementType;
+	public final fun getName ()Ljava/lang/String;
+	public final fun getShape ()[J
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+

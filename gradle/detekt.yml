@@ -22,8 +22,6 @@ complexity:
     active: true
     allowedFunctionParameters: 10
     allowedConstructorParameters: 10
-    ignoreAnnotated:
-      - "Composable"
 
 style:
   MaxLineLength:

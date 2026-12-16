@@ -32,11 +32,11 @@ jobs:
         with:
           target: jvm
 
-      - name: Run Detekt and JVM conformance tests
+      - name: Check Kotlin sources, docs, JVM conformance and examples
         run: >-
           ${{ runner.os == 'Windows' && './gradlew.bat' || './gradlew' }}
-          ${{ runner.os == 'Linux' && ':onnx-kmp:detekt' || '' }}
-          :onnx-kmp:jvmTest --no-configuration-cache
+          ${{ runner.os == 'Linux' && 'detekt :onnx-kmp:dokkaGeneratePublicationHtml' || '' }}
+          :onnx-kmp:jvmTest :example:composeApp:jvmTest :example:cli:run --no-configuration-cache
 
   android:
     name: Android
@@ -49,10 +49,12 @@ jobs:
         with:
           target: android
 
-      - name: Check host contracts and AAR packaging
-        run: ./gradlew :onnx-kmp:testAndroidHostTest :onnx-kmp:verifyAndroidPackaging --no-configuration-cache
+      - name: Check host contracts, AAR packaging and the playground
+        run: >-
+          ./gradlew :onnx-kmp:testAndroidHostTest :onnx-kmp:verifyAndroidPackaging
+          :example:androidApp:assembleDebug --no-configuration-cache
 
-      - name: Make room for Android emulator and enable KVM
+      - name: Make room for the Android emulator and enable KVM
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/.ghcup
           df -h "$HOME"
@@ -82,44 +84,41 @@ jobs:
           ./gradlew :onnx-kmp:compileKotlinIosArm64 :onnx-kmp:iosSimulatorArm64Test
           :onnx-kmp:verifyIosPackaging --no-configuration-cache
 
-      - name: Verify clean consumer iOS device and simulator linking
+      - name: Build the playground for Simulator
+        run: >-
+          xcodebuild -project example/iosApp/iosApp.xcodeproj -scheme iosApp
+          -destination 'generic/platform=iOS Simulator' CODE_SIGN_ALLOWED=NO build
+
+      - name: Verify staged iOS frameworks in playground
         shell: bash
         run: |
           flags=(--no-configuration-cache)
-          version=$(grep '^VERSION_NAME=' gradle.properties | cut -d= -f2)
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            version="${GITHUB_REF_NAME#v}"
-            flags+=("-PVERSION_NAME=$version")
+            flags+=("-PVERSION_NAME=${GITHUB_REF_NAME#v}")
           fi
           ./gradlew "${flags[@]}" :onnx-kmp:publishAllPublicationsToSmokeRepoRepository
-          ./gradlew -p example/consumer --no-configuration-cache \
-            -Ponnx.smokeRepo="$PWD/build/smoke-maven-repo" \
-            -Ponnx.version="$version" \
-            :linkReleaseFrameworkIosArm64 :linkDebugFrameworkIosSimulatorArm64
+          ./gradlew "${flags[@]}" -Ponnx.testPublished \
+            :example:composeApp:linkReleaseFrameworkIosArm64 \
+            :example:composeApp:linkDebugFrameworkIosSimulatorArm64
 
   web:
-    name: Web (wasmJs) and Clean Consumer
+    name: Web playground and published API
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/setup-toolchain
         with:
           target: web
 
-      - name: Run browser tests, verify WASM packaging, and validate clean consumer
+      - name: Check API, browser tests, and staged Web distribution
         shell: bash
         run: |
           flags=(--no-configuration-cache)
-          version=$(grep '^VERSION_NAME=' gradle.properties | cut -d= -f2)
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            version="${GITHUB_REF_NAME#v}"
-            flags+=("-PVERSION_NAME=$version")
+            flags+=("-PVERSION_NAME=${GITHUB_REF_NAME#v}")
           fi
-          ./gradlew "${flags[@]}" :onnx-kmp:wasmJsBrowserTest :onnx-kmp:verifyWasmPackaging \
+          ./gradlew "${flags[@]}" apiCheck :onnx-kmp:wasmJsBrowserTest :onnx-kmp:verifyWasmPackaging \
             :onnx-kmp:publishAllPublicationsToSmokeRepoRepository
-          ./gradlew -p example/consumer --no-configuration-cache \
-            -Ponnx.smokeRepo="$PWD/build/smoke-maven-repo" \
-            -Ponnx.version="$version" \
-            :jvmTest :compileAndroidMain :wasmJsBrowserTest :wasmJsBrowserDistribution
+          ./gradlew "${flags[@]}" -Ponnx.testPublished :example:composeApp:stagePages

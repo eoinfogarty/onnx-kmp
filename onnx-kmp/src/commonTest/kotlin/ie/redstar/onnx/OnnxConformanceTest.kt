@@ -2,6 +2,7 @@ package ie.redstar.onnx
 
 import kotlin.math.abs
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
@@ -19,11 +20,8 @@ class OnnxConformanceTest {
     @Test
     fun runsDynamicLinearModelFromBytes() = runTest {
         if (!OnnxRuntime.isAvailable) return@runTest
-        val session = OnnxRuntime.openSession(
-            OnnxModelSource.Bytes(loadFixtureBytes("linear_dynamic.onnx")),
-            OnnxSessionOptions(intraOpNumThreads = 1, interOpNumThreads = 1),
-        )
-        try {
+        val options = OnnxSessionOptions(intraOpNumThreads = 1, interOpNumThreads = 1)
+        OnnxSession.fromBytes(loadFixtureBytes("linear_dynamic.onnx"), options).use { session ->
             assertEquals(1, session.inputs.size)
             assertEquals("input", session.inputs[0].name)
             assertEquals(OnnxElementType.FLOAT32, session.inputs[0].elementType)
@@ -35,13 +33,13 @@ class OnnxConformanceTest {
             assertEquals(listOf(-1L, 2L), session.outputs[0].shape.toList())
 
             val single = session.runSingle(
-                FloatTensor(floatArrayOf(2f, 3f, 4f), longArrayOf(1L, 3L)),
-            )
+                OnnxTensor.Float32(floatArrayOf(2f, 3f, 4f), longArrayOf(1L, 3L)),
+            ) as OnnxTensor.Float32
             assertEquals(listOf(1L, 2L), single.shape.toList())
             assertFloatArrayClose(floatArrayOf(-1.75f, 7.5f), single.values)
 
             val batch = session.runSingle(
-                FloatTensor(
+                OnnxTensor.Float32(
                     floatArrayOf(
                         2f, 3f, 4f,
                         0f, 0f, 0f,
@@ -49,7 +47,7 @@ class OnnxConformanceTest {
                     ),
                     longArrayOf(3L, 3L),
                 ),
-            )
+            ) as OnnxTensor.Float32
             assertEquals(listOf(3L, 2L), batch.shape.toList())
             assertFloatArrayClose(
                 floatArrayOf(
@@ -59,137 +57,153 @@ class OnnxConformanceTest {
                 ),
                 batch.values,
             )
-        } finally {
-            session.close()
+        }
+    }
+
+    @Test
+    fun runsMultiDtypeTensors() = runTest {
+        if (!OnnxRuntime.isAvailable) return@runTest
+        OnnxSession.fromBytes(loadFixtureBytes("multi_dtype.onnx")).use { session ->
+            assertEquals(
+                listOf(
+                    OnnxElementType.INT64,
+                    OnnxElementType.INT32,
+                    OnnxElementType.UINT8,
+                    OnnxElementType.BOOL,
+                ),
+                session.inputs.map { it.elementType },
+            )
+            val inputs = mapOf(
+                "i64" to OnnxTensor.Int64(longArrayOf(5_000_000_000L, -2L, 0L, 10L), longArrayOf(2L, 2L)),
+                "i32" to OnnxTensor.Int32(intArrayOf(32, 10, -5, 7), longArrayOf(2L, 2L)),
+                "u8" to OnnxTensor.UInt8(byteArrayOf(200.toByte(), 10, 0, 250.toByte()), longArrayOf(2L, 2L)),
+                "flag" to OnnxTensor.Bool(booleanArrayOf(true, false, false, true), longArrayOf(2L, 2L)),
+            )
+            val outputs = session.run(inputs)
+            val outI64 = outputs.getValue("out_i64") as OnnxTensor.Int64
+            val outI32 = outputs.getValue("out_i32") as OnnxTensor.Int32
+            val outU8 = outputs.getValue("out_u8") as OnnxTensor.UInt8
+            val outBool = outputs.getValue("out_bool") as OnnxTensor.Bool
+
+            assertContentEquals(longArrayOf(2L, 2L), outI64.shape)
+            assertContentEquals(longArrayOf(1_005_000_000_000L, -7L, 1_000_000_000_000L, 5L), outI64.values)
+            assertContentEquals(intArrayOf(42, 7, 5, 4), outI32.values)
+            assertContentEquals(byteArrayOf(201.toByte(), 12, 1, 252.toByte()), outU8.values)
+            assertContentEquals(booleanArrayOf(false, true, true, false), outBool.values)
+        }
+    }
+
+    @Test
+    fun runsWithAutoExecutionProvider() = runTest {
+        if (!OnnxRuntime.isAvailable) return@runTest
+        val options = OnnxSessionOptions(executionProvider = OnnxExecutionProvider.AUTO)
+        OnnxSession.fromBytes(loadFixtureBytes("linear_dynamic.onnx"), options).use { session ->
+            val out = session.runSingle(
+                OnnxTensor.Float32(floatArrayOf(2f, 3f, 4f), longArrayOf(1L, 3L)),
+            ) as OnnxTensor.Float32
+            assertFloatArrayClose(floatArrayOf(-1.75f, 7.5f), out.values)
+        }
+        OnnxSession.fromBytes(loadFixtureBytes("multi_dtype.onnx"), options).use { session ->
+            val outputs = session.run(
+                mapOf(
+                    "i64" to OnnxTensor.Int64(longArrayOf(1L, 2L), longArrayOf(1L, 2L)),
+                    "i32" to OnnxTensor.Int32(intArrayOf(1, 2), longArrayOf(1L, 2L)),
+                    "u8" to OnnxTensor.UInt8(byteArrayOf(10, 20), longArrayOf(1L, 2L)),
+                    "flag" to OnnxTensor.Bool(booleanArrayOf(true, false), longArrayOf(1L, 2L)),
+                ),
+            )
+            val outBool = outputs.getValue("out_bool") as OnnxTensor.Bool
+            assertContentEquals(booleanArrayOf(false, true), outBool.values)
         }
     }
 
     @Test
     fun supportsMultiOutputAndSubsetSelection() = runTest {
         if (!OnnxRuntime.isAvailable) return@runTest
-        val session = OnnxRuntime.openSession(OnnxModelSource.Bytes(loadFixtureBytes("split_named.onnx")))
-        try {
+        OnnxSession.fromBytes(loadFixtureBytes("split_named.onnx")).use { session ->
             assertEquals(listOf("output0", "output1"), session.outputs.map { it.name })
-            val input = FloatTensor(floatArrayOf(1f, 2f, 3f, 4f), longArrayOf(1L, 4L))
+            val input = OnnxTensor.Float32(floatArrayOf(1f, 2f, 3f, 4f), longArrayOf(1L, 4L))
 
             val allOutputs = session.run(mapOf("images" to input))
             assertEquals(setOf("output0", "output1"), allOutputs.keys)
-            assertFloatArrayClose(floatArrayOf(2f, 4f, 6f, 8f), allOutputs.getValue("output0").values)
-            assertFloatArrayClose(floatArrayOf(3f, 7f), allOutputs.getValue("output1").values)
+            assertFloatArrayClose(
+                floatArrayOf(2f, 4f, 6f, 8f),
+                (allOutputs.getValue("output0") as OnnxTensor.Float32).values,
+            )
+            assertFloatArrayClose(
+                floatArrayOf(3f, 7f),
+                (allOutputs.getValue("output1") as OnnxTensor.Float32).values,
+            )
 
             val subset = session.run(mapOf("images" to input), outputNames = listOf("output1"))
             assertEquals(setOf("output1"), subset.keys)
-            assertFloatArrayClose(floatArrayOf(3f, 7f), subset.getValue("output1").values)
-        } finally {
-            session.close()
+            val projected = subset.getValue("output1") as OnnxTensor.Float32
+            assertFloatArrayClose(floatArrayOf(3f, 7f), projected.values)
+            projected.values[0] = 0f
+            assertFloatArrayClose(
+                floatArrayOf(3f, 7f),
+                (allOutputs.getValue("output1") as OnnxTensor.Float32).values,
+            )
         }
     }
 
     @Test
     fun supportsMultiInputInference() = runTest {
         if (!OnnxRuntime.isAvailable) return@runTest
-        val session = OnnxRuntime.openSession(OnnxModelSource.Bytes(loadFixtureBytes("add_two.onnx")))
-        try {
-            val a = FloatTensor(floatArrayOf(1.5f, -2.0f, 3.25f), longArrayOf(1L, 3L))
-            val b = FloatTensor(floatArrayOf(2.5f, 5.0f, -1.25f), longArrayOf(1L, 3L))
+        OnnxSession.fromBytes(loadFixtureBytes("add_two.onnx")).use { session ->
+            val a = OnnxTensor.Float32(floatArrayOf(1.5f, -2.0f, 3.25f), longArrayOf(1L, 3L))
+            val b = OnnxTensor.Float32(floatArrayOf(2.5f, 5.0f, -1.25f), longArrayOf(1L, 3L))
             val outputs = session.run(mapOf("a" to a, "b" to b))
-            val sum = outputs.getValue("sum")
+            val sum = outputs.getValue("sum") as OnnxTensor.Float32
             assertEquals(listOf(1L, 3L), sum.shape.toList())
             assertFloatArrayClose(floatArrayOf(4.0f, 3.0f, 2.0f), sum.values)
-        } finally {
-            session.close()
         }
     }
 
     @Test
-    fun validatesPlatformModelSources() = runTest {
+    fun rejectsInvalidModelsInputsAndOutputs() = runTest {
         if (!OnnxRuntime.isAvailable) return@runTest
 
-        val filePath = fixtureFilePathOrNull("linear_dynamic.onnx")
-        if (filePath != null) {
-            val session = OnnxRuntime.openSession(OnnxModelSource.FilePath(filePath))
-            try {
-                val out = session.runSingle(FloatTensor(floatArrayOf(2f, 3f, 4f), longArrayOf(1L, 3L)))
-                assertFloatArrayClose(floatArrayOf(-1.75f, 7.5f), out.values)
-            } finally {
-                session.close()
-            }
-        } else {
-            assertFailsWith<OnnxUnavailableException> {
-                OnnxRuntime.openSession(OnnxModelSource.FilePath("/nonexistent/linear_dynamic.onnx"))
-            }
+        assertFailsWith<IllegalArgumentException> {
+            OnnxSession.fromBytes(byteArrayOf())
+        }
+        assertFailsWith<OnnxException> {
+            OnnxSession.fromBytes(byteArrayOf(1, 2, 3, 4))
         }
 
-        val webUrl = fixtureWebUrlOrNull("linear_dynamic.onnx")
-        if (webUrl != null) {
-            val session = OnnxRuntime.openSession(OnnxModelSource.WebUrl(webUrl))
-            try {
-                val out = session.runSingle(FloatTensor(floatArrayOf(2f, 3f, 4f), longArrayOf(1L, 3L)))
-                assertFloatArrayClose(floatArrayOf(-1.75f, 7.5f), out.values)
-            } finally {
-                session.close()
-            }
-        } else {
-            assertFailsWith<OnnxUnavailableException> {
-                OnnxRuntime.openSession(OnnxModelSource.WebUrl("https://example.com/linear_dynamic.onnx"))
-            }
-        }
-    }
-
-    @Test
-    fun rejectsOversizedOutputsAndInvalidInputsAndInvalidModels() = runTest {
-        if (!OnnxRuntime.isAvailable) return@runTest
-
-        assertFailsWith<OnnxInferenceException> {
-            OnnxRuntime.openSession(OnnxModelSource.Bytes(byteArrayOf(1, 2, 3, 4)))
-        }
-
-        val guarded = OnnxRuntime.openSession(
-            OnnxModelSource.Bytes(loadFixtureBytes("linear_dynamic.onnx")),
-            OnnxSessionOptions(maxOutputElements = 1),
-        )
-        try {
-            assertFailsWith<OnnxInferenceException> {
-                guarded.runSingle(FloatTensor(floatArrayOf(2f, 3f, 4f), longArrayOf(1L, 3L)))
-            }
-        } finally {
-            guarded.close()
-        }
-
-        val session = OnnxRuntime.openSession(OnnxModelSource.Bytes(loadFixtureBytes("linear_dynamic.onnx")))
-        try {
-            assertFailsWith<OnnxInferenceException> {
+        OnnxSession.fromBytes(loadFixtureBytes("linear_dynamic.onnx")).use { session ->
+            assertFailsWith<OnnxException> {
                 session.run(
-                    inputs = mapOf("wrong" to FloatTensor(floatArrayOf(1f, 2f, 3f), longArrayOf(1L, 3L))),
+                    inputs = mapOf("wrong" to OnnxTensor.Float32(floatArrayOf(1f, 2f, 3f), longArrayOf(1L, 3L))),
                 )
             }
-            assertFailsWith<OnnxInferenceException> {
+            assertFailsWith<OnnxException> {
                 session.run(
-                    inputs = mapOf("input" to FloatTensor(floatArrayOf(1f, 2f, 3f), longArrayOf(1L, 3L))),
+                    inputs = mapOf("input" to OnnxTensor.Float32(floatArrayOf(1f, 2f, 3f), longArrayOf(1L, 3L))),
                     outputNames = listOf("missing_output"),
                 )
             }
-            assertFailsWith<OnnxInferenceException> {
+            assertFailsWith<OnnxException> {
                 session.run(
-                    inputs = mapOf("input" to FloatTensor(floatArrayOf(1f, 2f, 3f), longArrayOf(1L, 3L))),
+                    inputs = mapOf("input" to OnnxTensor.Float32(floatArrayOf(1f, 2f, 3f), longArrayOf(1L, 3L))),
                     outputNames = emptyList(),
                 )
             }
-        } finally {
-            session.close()
         }
     }
 
     @Test
     fun serializesConcurrentCallsAndRejectsPostCloseExecution() = runTest {
         if (!OnnxRuntime.isAvailable) return@runTest
-        val session = OnnxRuntime.openSession(OnnxModelSource.Bytes(loadFixtureBytes("linear_dynamic.onnx")))
+        val session = OnnxSession.fromBytes(loadFixtureBytes("linear_dynamic.onnx"))
         try {
             val results = coroutineScope {
                 (0 until 6).map { idx ->
                     async {
                         val v = idx.toFloat()
-                        session.runSingle(FloatTensor(floatArrayOf(v, 1f, 0f), longArrayOf(1L, 3L)))
+                        session.runSingle(
+                            OnnxTensor.Float32(floatArrayOf(v, 1f, 0f), longArrayOf(1L, 3L)),
+                        ) as OnnxTensor.Float32
                     }
                 }.awaitAll()
             }
@@ -201,11 +215,11 @@ class OnnxConformanceTest {
             session.close()
         }
 
-        assertFailsWith<OnnxSessionClosedException> {
-            session.runSingle(FloatTensor(floatArrayOf(2f, 3f, 4f), longArrayOf(1L, 3L)))
+        assertFailsWith<OnnxException> {
+            session.runSingle(OnnxTensor.Float32(floatArrayOf(2f, 3f, 4f), longArrayOf(1L, 3L)))
         }
-        assertFailsWith<OnnxSessionClosedException> {
-            session.run(mapOf("input" to FloatTensor(floatArrayOf(2f, 3f, 4f), longArrayOf(1L, 3L))))
+        assertFailsWith<OnnxException> {
+            session.run(mapOf("input" to OnnxTensor.Float32(floatArrayOf(2f, 3f, 4f), longArrayOf(1L, 3L))))
         }
     }
 

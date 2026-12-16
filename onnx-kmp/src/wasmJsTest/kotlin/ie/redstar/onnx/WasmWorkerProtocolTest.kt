@@ -14,7 +14,7 @@ class WasmWorkerProtocolTest {
         lateinit var onMsg: (Int, JsAny?, String?) -> Unit
         lateinit var onErr: (String) -> Unit
         var terminated = false
-        var closeCount = 0
+        var lastExecutionProvider: String? = null
         var failNextRunWithWorkerError: String? = null
 
         override fun setCallbacks(
@@ -27,21 +27,19 @@ class WasmWorkerProtocolTest {
 
         override fun postInit(
             id: Int,
-            sourceKind: String,
-            modelBytes: JsAny?,
+            bytes: ByteArray?,
             modelUrl: String?,
-            intraOpNumThreads: Int?,
-            interOpNumThreads: Int?,
-            webOrtAssetBaseUrl: String?,
+            options: OnnxSessionOptions,
+            ortAssetBaseUrl: String?,
         ) {
+            lastExecutionProvider = if (options.executionProvider == OnnxExecutionProvider.AUTO) "auto" else "cpu"
             onMsg(id, fakeInitPayload(), null)
         }
 
         override fun postRun(
             id: Int,
-            inputs: List<Pair<String, FloatTensor>>,
+            inputs: Map<String, OnnxTensor>,
             outputNames: List<String>,
-            maxOutputElements: Int,
         ) {
             failNextRunWithWorkerError?.let { err ->
                 onErr(err)
@@ -50,60 +48,48 @@ class WasmWorkerProtocolTest {
             onMsg(id, null, "Synthetic worker error")
         }
 
-        override fun postClose(id: Int) {
-            closeCount += 1
-            onMsg(id, fakeClosePayload(), null)
-        }
-
         override fun terminate() {
             terminated = true
         }
     }
 
     @Test
-    fun sendsCloseOnceAndTerminatesIdempotentlyWhenHealthy() = runTest {
+    fun terminatesIdempotentlyOnCloseAndRejectsPostCloseRuns() = runTest {
         val fake = FakeWorkerHandle()
-        val session = WasmOnnxSession(fake, OnnxSessionOptions.DEFAULT_MAX_OUTPUT_ELEMENTS)
-        session.initialize(
-            OnnxModelSource.WebUrl("https://example.com/model.onnx"),
-            OnnxSessionOptions(),
-        )
+        val session = WasmOnnxSession(fake, OnnxSessionOptions(executionProvider = OnnxExecutionProvider.AUTO))
+        session.initialize(modelUrl = "https://example.com/model.onnx")
+        assertEquals("auto", fake.lastExecutionProvider)
         assertEquals("x", session.inputs[0].name)
         assertEquals(-1L, session.inputs[0].shape[0])
         assertEquals(OnnxElementType.FLOAT32, session.outputs[0].elementType)
 
-        assertFailsWith<OnnxInferenceException> {
-            session.runSingle(FloatTensor(floatArrayOf(1f), longArrayOf(1L)))
+        assertFailsWith<OnnxException> {
+            session.runSingle(OnnxTensor.Float32(floatArrayOf(1f), longArrayOf(1L)))
         }
 
         session.close()
         session.close()
         assertTrue(fake.terminated)
-        assertEquals(1, fake.closeCount)
-        assertFailsWith<OnnxSessionClosedException> {
-            session.runSingle(FloatTensor(floatArrayOf(1f), longArrayOf(1L)))
+        assertFailsWith<OnnxException> {
+            session.runSingle(OnnxTensor.Float32(floatArrayOf(1f), longArrayOf(1L)))
         }
     }
 
     @Test
-    fun propagatesWorkerCrashAndTerminatesWithoutCloseHandshake() = runTest {
+    fun propagatesWorkerCrashAndTerminatesOnClose() = runTest {
         val fake = FakeWorkerHandle()
-        val session = WasmOnnxSession(fake, OnnxSessionOptions.DEFAULT_MAX_OUTPUT_ELEMENTS)
-        session.initialize(
-            OnnxModelSource.WebUrl("https://example.com/model.onnx"),
-            OnnxSessionOptions(),
-        )
+        val session = WasmOnnxSession(fake, OnnxSessionOptions())
+        session.initialize(bytes = byteArrayOf(1))
 
         fake.failNextRunWithWorkerError = "Worker crashed"
-        assertFailsWith<OnnxInferenceException> {
-            session.runSingle(FloatTensor(floatArrayOf(1f), longArrayOf(1L)))
+        assertFailsWith<OnnxException> {
+            session.runSingle(OnnxTensor.Float32(floatArrayOf(1f), longArrayOf(1L)))
         }
 
         session.close()
         assertTrue(fake.terminated)
-        assertEquals(0, fake.closeCount)
-        assertFailsWith<OnnxSessionClosedException> {
-            session.run(mapOf("x" to FloatTensor(floatArrayOf(1f), longArrayOf(1L))))
+        assertFailsWith<OnnxException> {
+            session.run(mapOf("x" to OnnxTensor.Float32(floatArrayOf(1f), longArrayOf(1L))))
         }
     }
 }
@@ -117,6 +103,3 @@ class WasmWorkerProtocolTest {
     """,
 )
 private external fun fakeInitPayload(): JsAny
-
-@JsFun("() => ({ ok: true })")
-private external fun fakeClosePayload(): JsAny

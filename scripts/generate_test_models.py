@@ -8,6 +8,10 @@ from pathlib import Path
 import struct
 
 ONNX_FLOAT = 1
+ONNX_UINT8 = 2
+ONNX_INT32 = 6
+ONNX_INT64 = 7
+ONNX_BOOL = 9
 ONNX_IR_VERSION = 7
 ONNX_OPSET = 13
 
@@ -51,20 +55,32 @@ def _tensor_value_info(name: str, shape: list[int | str], elem_type: int = ONNX_
     return _field_str(1, name) + _field_bytes(2, type_msg)
 
 
+def _initializer(name: str, dims: list[int], elem_type: int, raw: bytes) -> bytes:
+    dims_bytes = b"".join(_field_varint(1, d) for d in dims)
+    return (
+        dims_bytes
+        + _field_varint(2, elem_type)
+        + _field_str(8, name)
+        + _field_bytes(9, raw)
+    )
+
+
 def _float_initializer(name: str, dims: list[int], values: list[float]) -> bytes:
     expected = 1
     for d in dims:
         expected *= d
     if len(values) != expected:
         raise ValueError(f"Initializer {name}: expected {expected} floats, got {len(values)}")
-    dims_bytes = b"".join(_field_varint(1, d) for d in dims)
-    raw = struct.pack(f"<{len(values)}f", *values)
-    return (
-        dims_bytes
-        + _field_varint(2, ONNX_FLOAT)
-        + _field_str(8, name)
-        + _field_bytes(9, raw)
-    )
+    return _initializer(name, dims, ONNX_FLOAT, struct.pack(f"<{len(values)}f", *values))
+
+
+def _typed_initializer(name: str, dims: list[int], elem_type: int, fmt: str, values: list[int]) -> bytes:
+    expected = 1
+    for d in dims:
+        expected *= d
+    if len(values) != expected:
+        raise ValueError(f"Initializer {name}: expected {expected} values, got {len(values)}")
+    return _initializer(name, dims, elem_type, struct.pack(f"<{len(values)}{fmt}", *values))
 
 
 def _node(op_type: str, inputs: list[str], outputs: list[str], name: str) -> bytes:
@@ -82,6 +98,7 @@ def _model(
     initializers: list[bytes],
     inputs: list[bytes],
     outputs: list[bytes],
+    opset: int = ONNX_OPSET,
 ) -> bytes:
     graph_msg = (
         b"".join(_field_bytes(1, n) for n in nodes)
@@ -90,7 +107,7 @@ def _model(
         + b"".join(_field_bytes(11, inp) for inp in inputs)
         + b"".join(_field_bytes(12, out) for out in outputs)
     )
-    opset_msg = _field_str(1, "") + _field_varint(2, ONNX_OPSET)
+    opset_msg = _field_str(1, "") + _field_varint(2, opset)
     return (
         _field_varint(1, ONNX_IR_VERSION)
         + _field_str(2, "onnx-kmp-fixtures")
@@ -151,6 +168,37 @@ def build_add_two() -> bytes:
     )
 
 
+def build_multi_dtype() -> bytes:
+    # i64 [-1, 2], i32 [-1, 2], u8 [-1, 2], flag [-1, 2]
+    return _model(
+        graph_name="multi_dtype",
+        nodes=[
+            _node("Add", ["i64", "c_i64"], ["out_i64"], "add_i64"),
+            _node("Add", ["i32", "c_i32"], ["out_i32"], "add_i32"),
+            _node("Add", ["u8", "c_u8"], ["out_u8"], "add_u8"),
+            _node("Not", ["flag"], ["out_bool"], "not_bool"),
+        ],
+        initializers=[
+            _typed_initializer("c_i64", [1, 2], ONNX_INT64, "q", [1_000_000_000_000, -5]),
+            _typed_initializer("c_i32", [1, 2], ONNX_INT32, "i", [10, -3]),
+            _typed_initializer("c_u8", [1, 2], ONNX_UINT8, "B", [1, 2]),
+        ],
+        inputs=[
+            _tensor_value_info("i64", ["batch", 2], ONNX_INT64),
+            _tensor_value_info("i32", ["batch", 2], ONNX_INT32),
+            _tensor_value_info("u8", ["batch", 2], ONNX_UINT8),
+            _tensor_value_info("flag", ["batch", 2], ONNX_BOOL),
+        ],
+        outputs=[
+            _tensor_value_info("out_i64", ["batch", 2], ONNX_INT64),
+            _tensor_value_info("out_i32", ["batch", 2], ONNX_INT32),
+            _tensor_value_info("out_u8", ["batch", 2], ONNX_UINT8),
+            _tensor_value_info("out_bool", ["batch", 2], ONNX_BOOL),
+        ],
+        opset=14,
+    )
+
+
 def main() -> None:
     root = Path(__file__).resolve().parents[1]
     out_dir = root / "onnx-kmp/src/commonTest/resources/ie/redstar/onnx/fixtures"
@@ -159,6 +207,7 @@ def main() -> None:
         "linear_dynamic.onnx": build_linear_dynamic(),
         "split_named.onnx": build_split_named(),
         "add_two.onnx": build_add_two(),
+        "multi_dtype.onnx": build_multi_dtype(),
     }
     for filename, data in specs.items():
         target = out_dir / filename

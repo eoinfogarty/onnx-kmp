@@ -12,22 +12,17 @@ internal interface OnnxWorkerHandle {
 
     fun postInit(
         id: Int,
-        sourceKind: String,
-        modelBytes: JsAny?,
+        bytes: ByteArray?,
         modelUrl: String?,
-        intraOpNumThreads: Int?,
-        interOpNumThreads: Int?,
-        webOrtAssetBaseUrl: String?,
+        options: OnnxSessionOptions,
+        ortAssetBaseUrl: String?,
     )
 
     fun postRun(
         id: Int,
-        inputs: List<Pair<String, FloatTensor>>,
+        inputs: Map<String, OnnxTensor>,
         outputNames: List<String>,
-        maxOutputElements: Int,
     )
-
-    fun postClose(id: Int)
 
     fun terminate()
 }
@@ -44,54 +39,52 @@ internal class BrowserOnnxWorkerHandle : OnnxWorkerHandle {
 
     override fun postInit(
         id: Int,
-        sourceKind: String,
-        modelBytes: JsAny?,
+        bytes: ByteArray?,
         modelUrl: String?,
-        intraOpNumThreads: Int?,
-        interOpNumThreads: Int?,
-        webOrtAssetBaseUrl: String?,
+        options: OnnxSessionOptions,
+        ortAssetBaseUrl: String?,
     ) {
-        postWorkerInit(
-            worker = worker,
-            id = id,
-            sourceKind = sourceKind,
-            modelBytes = modelBytes,
-            modelUrl = modelUrl,
-            intraOpNumThreads = intraOpNumThreads ?: 0,
-            interOpNumThreads = interOpNumThreads ?: 0,
-            webOrtAssetBaseUrl = webOrtAssetBaseUrl,
-        )
+        val base = browserBaseUrl()
+        val resolvedAssetBase = ortAssetBaseUrl?.let { resolveBrowserUrl(it, base) }
+        val resolvedModelUrl = modelUrl?.let { resolveBrowserUrl(it, base) }
+        val threads = options.intraOpNumThreads ?: 1
+        val ep = if (options.executionProvider == OnnxExecutionProvider.AUTO) "auto" else "cpu"
+        val jsBytes = bytes?.let(WasmTypedArrayCopy::toJsUint8Array)
+        postWorkerInit(worker, id, jsBytes, resolvedModelUrl, threads, resolvedAssetBase, ep)
     }
 
     override fun postRun(
         id: Int,
-        inputs: List<Pair<String, FloatTensor>>,
+        inputs: Map<String, OnnxTensor>,
         outputNames: List<String>,
-        maxOutputElements: Int,
     ) {
         val jsInputs = newJsArray()
         val transfer = newJsArray()
         for ((name, tensor) in inputs) {
-            val jsFloatData = WasmTypedArrayCopy.toJsFloat32Array(tensor.values)
+            val (typeName, jsData) = encodeTensor(tensor)
             val jsShape = newJsArray()
             for (dim in tensor.shape) {
                 pushJsInt(jsShape, dim.toInt())
             }
-            pushJsInputSpec(jsInputs, transfer, name, jsFloatData, jsShape)
+            pushJsInputSpec(jsInputs, transfer, name, typeName, jsData, jsShape)
         }
         val jsOutputNames = newJsArray()
         for (name in outputNames) {
             pushJsString(jsOutputNames, name)
         }
-        postWorkerRun(worker, id, jsInputs, jsOutputNames, maxOutputElements, transfer)
-    }
-
-    override fun postClose(id: Int) {
-        postWorkerClose(worker, id)
+        postWorkerRun(worker, id, jsInputs, jsOutputNames, transfer)
     }
 
     override fun terminate() {
         terminateOnnxWorker(worker)
+    }
+
+    private fun encodeTensor(tensor: OnnxTensor): Pair<String, JsAny> = when (tensor) {
+        is OnnxTensor.Float32 -> "float32" to WasmTypedArrayCopy.toJsFloat32Array(tensor.values)
+        is OnnxTensor.Int64 -> "int64" to WasmTypedArrayCopy.toJsInt64Array(tensor.values)
+        is OnnxTensor.Int32 -> "int32" to WasmTypedArrayCopy.toJsInt32Array(tensor.values)
+        is OnnxTensor.UInt8 -> "uint8" to WasmTypedArrayCopy.toJsUint8Array(tensor.values)
+        is OnnxTensor.Bool -> "bool" to WasmTypedArrayCopy.toJsBoolUint8Array(tensor.values)
     }
 }
 
@@ -145,40 +138,28 @@ private external fun installOnnxWorkerCallbacks(
 
 @JsFun(
     """
-    (worker, id, sourceKind, modelBytes, modelUrl, intraOpNumThreads, interOpNumThreads, webOrtAssetBaseUrl) => {
-      const msg = {
-        id,
-        type: "init",
-        sourceKind,
-        bytes: modelBytes,
-        modelUrl,
-        intraOpNumThreads: intraOpNumThreads > 0 ? intraOpNumThreads : null,
-        interOpNumThreads: interOpNumThreads > 0 ? interOpNumThreads : null,
-        webOrtAssetBaseUrl,
-      };
-      if (modelBytes && modelBytes.buffer) {
-        worker.postMessage(msg, [modelBytes.buffer]);
-      } else {
-        worker.postMessage(msg);
-      }
+    (worker, id, bytes, modelUrl, intraOpNumThreads, webOrtAssetBaseUrl, executionProvider) => {
+      worker.postMessage(
+        { id, type: "init", bytes, modelUrl, intraOpNumThreads, webOrtAssetBaseUrl, executionProvider },
+        bytes ? [bytes.buffer] : []
+      );
     }
     """,
 )
 private external fun postWorkerInit(
     worker: JsAny,
     id: Int,
-    sourceKind: String,
     modelBytes: JsAny?,
     modelUrl: String?,
     intraOpNumThreads: Int,
-    interOpNumThreads: Int,
     webOrtAssetBaseUrl: String?,
+    executionProvider: String,
 )
 
 @JsFun(
     """
-    (worker, id, inputs, outputNames, maxOutputElements, transfer) => {
-      worker.postMessage({ id, type: "run", inputs, outputNames, maxOutputElements }, transfer);
+    (worker, id, inputs, outputNames, transfer) => {
+      worker.postMessage({ id, type: "run", inputs, outputNames }, transfer);
     }
     """,
 )
@@ -187,12 +168,8 @@ private external fun postWorkerRun(
     id: Int,
     inputs: JsAny,
     outputNames: JsAny,
-    maxOutputElements: Int,
     transfer: JsAny,
 )
-
-@JsFun("(worker, id) => { worker.postMessage({ id, type: 'close' }); }")
-private external fun postWorkerClose(worker: JsAny, id: Int)
 
 @JsFun(
     """
@@ -210,12 +187,19 @@ private external fun terminateOnnxWorker(worker: JsAny)
 
 @JsFun(
     """
-    (inputs, transfer, name, data, shape) => {
-      inputs.push({ name, data, shape });
+    (inputs, transfer, name, type, data, shape) => {
+      inputs.push({ name, type, data, shape });
       if (data && data.buffer) {
         transfer.push(data.buffer);
       }
     }
     """,
 )
-private external fun pushJsInputSpec(inputs: JsAny, transfer: JsAny, name: String, data: JsAny, shape: JsAny)
+private external fun pushJsInputSpec(
+    inputs: JsAny,
+    transfer: JsAny,
+    name: String,
+    type: String,
+    data: JsAny,
+    shape: JsAny,
+)

@@ -2,7 +2,6 @@
 
 package ie.redstar.onnx
 
-import kotlin.js.JsAny
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -35,19 +34,42 @@ class WasmTypedArrayCopyTest {
     }
 
     @Test
-    fun copiesBytesToUint8ArrayAcrossChunkBoundaries() {
-        for (size in listOf(0, 1, 65_535, 65_536, 65_537, 140_000)) {
-            val input = ByteArray(size) { i -> (i * 31).toByte() }
-            val jsBytes = WasmTypedArrayCopy.toJsUint8Array(input)
-            assertEquals(size, jsUint8Length(jsBytes))
-            val sampled = ByteArray(size) { i -> jsUint8At(jsBytes, i).toByte() }
-            assertContentEquals(input, sampled)
+    fun roundTripsInt64AcrossChunkBoundariesAndExtremes() {
+        for (size in listOf(0, 1, 7, 16_383, 16_384, 16_385, 35_000)) {
+            val input = LongArray(size) { i ->
+                when (i) {
+                    0 -> Long.MIN_VALUE
+                    1 -> Long.MAX_VALUE
+                    2 -> -1L
+                    else -> (i.toLong() * 1_000_000_007L) - 500_000_000_000L
+                }
+            }
+            val jsArray = WasmTypedArrayCopy.toJsInt64Array(input)
+            val roundTrip = WasmTypedArrayCopy.toKotlinLongArray(jsArray, size)
+            assertContentEquals(input, roundTrip)
+        }
+    }
+
+    @Test
+    fun roundTripsInt32Uint8AndBoolAcrossChunkBoundaries() {
+        for (size in listOf(0, 1, 16_384, 16_385)) {
+            val ints = IntArray(size) { i -> if (i == 0) Int.MIN_VALUE else (i * 131) - 10_000 }
+            assertContentEquals(
+                ints,
+                WasmTypedArrayCopy.toKotlinIntArray(WasmTypedArrayCopy.toJsInt32Array(ints), size),
+            )
+
+            val bytes = ByteArray(size) { i -> (i * 31).toByte() }
+            assertContentEquals(
+                bytes,
+                WasmTypedArrayCopy.toKotlinByteArray(WasmTypedArrayCopy.toJsUint8Array(bytes), size),
+            )
+
+            val bools = BooleanArray(size) { i -> i % 3 == 0 }
+            assertContentEquals(
+                bools,
+                WasmTypedArrayCopy.toKotlinBooleanArray(WasmTypedArrayCopy.toJsBoolUint8Array(bools), size),
+            )
         }
     }
 }
-
-@JsFun("(arr) => arr.length")
-private external fun jsUint8Length(arr: JsAny): Int
-
-@JsFun("(arr, i) => arr[i]")
-private external fun jsUint8At(arr: JsAny, i: Int): Int
